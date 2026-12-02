@@ -55,7 +55,7 @@ Tickets landen in der richtigen Abteilung und im richtigen Team, Kunden kommen p
 
 **App**
 - Vollwertige **PWA**: Manifest, Service Worker, installierbar, iOS-Statusbar und Safe Areas, Offline-Hinweis mit automatischem und manuellem Neuverbinden, zuletzt geöffnete Seiten offline lesbar
-- Design aus **MatDesign** (MatUi 0.9.2), hell und dunkel, jede Seite auf dem Handy geprüft
+- Design aus **MatDesign** (MatUi 0.13.0), hell und dunkel, jede Seite auf dem Handy geprüft
 - `robots.txt`, Sitemap und [`llms.txt`](https://llmstxt.org/) nur mit den öffentlichen Formularen
 
 ## Screenshots

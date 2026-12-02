@@ -57,6 +57,7 @@ NODE_PATH=tests/e2e/node_modules node tools/icons.js                       # PNG
 - `@page` route templates: braces are doubled (`{{0,59}}`) but brackets are not.
 - Forms with an explicit `action` need `asp-antiforgery="true"`; edit forms that post to other handlers need `asp-page-handler=""` on the form.
 - MatUi caps `svg` at `max-width: 100%` (the flow SVG overrides it).
+- The look is `airy` (`data-look` on `<html>` in every layout, MatDesign rule COLOR-12); MatUi 0.13.0.
 - The embedded browser of the Claude app cannot register service workers; test the PWA with `tests/e2e/pwa-check.js`.
 
 ## Git
