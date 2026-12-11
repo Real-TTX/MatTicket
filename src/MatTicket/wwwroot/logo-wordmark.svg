@@ -1,9 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 128" width="460" height="128">
   <title>MatTicket</title>
   <style>@media (prefers-color-scheme: dark) { .mt-dark { fill: #f5f4f1; } }</style>
-  <rect width="128" height="128" rx="28" fill="#a15c07"/>
-  <path fill="#ffffff" d="M25 36h78a7 7 0 0 1 7 7v11a10 10 0 0 0 0 20v11a7 7 0 0 1-7 7H25a7 7 0 0 1-7-7V74a10 10 0 0 0 0-20V43a7 7 0 0 1 7-7z"/>
-  <path fill="none" stroke="#a15c07" stroke-width="4.5" stroke-linecap="round" d="M84 44.5h.01M84 54h.01M84 63.5h.01M84 73h.01M84 82.5h.01"/>
-  <path fill="none" stroke="#a15c07" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" d="M40 65l10 10 19-20"/>
+  <svg x="0" y="0" width="128" height="128" viewBox="0 0 256 256">
+    <defs>
+      <linearGradient id="icon-tile" x1="0" y1="0" x2="0.55" y2="1">
+        <stop offset="0" stop-color="#CE8650"/>
+        <stop offset="1" stop-color="#894E09"/>
+      </linearGradient>
+      <linearGradient id="icon-paper" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#FFFFFF"/>
+        <stop offset="1" stop-color="#FCEDE2"/>
+      </linearGradient>
+      <filter id="icon-lift" x="-25%" y="-25%" width="150%" height="160%">
+        <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#391D01" flood-opacity="0.4"/>
+      </filter>
+    </defs>
+    <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#icon-tile)"/>
+    <path d="M64 78H192Q208 78 208 94V114A14 14 0 0 0 208 142V162Q208 178 192 178H64Q48 178 48 162V142A14 14 0 0 0 48 114V94Q48 78 64 78Z" fill="url(#icon-paper)" filter="url(#icon-lift)"/>
+    <path d="M84 128L102 146L134 112" fill="none" stroke="#713F04" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="164" cy="97" r="4.5" fill="#713F04" fill-opacity="0.4"/>
+    <circle cx="164" cy="115" r="4.5" fill="#713F04" fill-opacity="0.4"/>
+    <circle cx="164" cy="133" r="4.5" fill="#713F04" fill-opacity="0.4"/>
+    <circle cx="164" cy="151" r="4.5" fill="#713F04" fill-opacity="0.4"/>
+  </svg>
   <text x="150" y="87" font-family="system-ui, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="62" font-weight="680" letter-spacing="-1"><tspan class="mt-dark" fill="#1c1917">Mat</tspan><tspan fill="#a15c07">Ticket</tspan></text>
 </svg>
