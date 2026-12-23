@@ -10,9 +10,16 @@
     <mt-summary />
     <mt-card title="Feld" icon="columns">
         <div class="mat-form__grid">
-            <mt-radios for="Input.Entity" label="Für" items="entities" full="true" />
+            @if (Model.Field is null)
+            {
+                <mt-radios for="Input.Entity" label="Für" items="entities" full="true" />
+            }
+            else
+            {
+                <input type="hidden" name="Input.Entity" value="@Model.Field.Entity" />
+            }
             <mt-input for="Input.Label" label="Beschriftung" required="true" />
-            <mt-input for="Input.Key" label="Schlüssel" hint="Für Vorlagen: {x.schlüssel}. Leer: aus der Beschriftung." />
+            <mt-input for="Input.Key" label="Schlüssel" readonly="@(Model.Field is not null)" hint="@(Model.Field is null ? "Für Vorlagen: {x.schlüssel}. Leer: aus der Beschriftung." : $"Für Vorlagen: {{x.{Model.Field.Key}}}. Bleibt, wie er ist.")" />
             <mt-select for="Input.Type" label="Art" items="types" />
             <mt-textarea for="Input.Options" label="Auswahlmöglichkeiten" rows="5" full="true" show-if="Input.Type" show-value="Select" hint="Eine pro Zeile." />
             <mt-input for="Input.Section" label="Reiter" hint="Der Reiter der Seite, auf dem das Feld steht. Leer: Zusatzfelder." />

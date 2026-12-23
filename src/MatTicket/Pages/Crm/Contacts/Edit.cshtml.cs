@@ -44,7 +44,9 @@ public sealed class EditModel(Biz biz) : PageModelBase
         }
 
         Input = Contact ?? new Contact();
-        CompanyId = (Contact?.CompanyId ?? companyId)?.ToString();
+        // The company may be gone (removed by a sync): then the contact has none.
+        CompanyId = (Contact is null ? companyId : Contact.Company?.Id)?.ToString();
+        Companies = Controls.Options.From(await CrmLogic.CompanyChoiceAsync(biz, IdList.Parse(CompanyId).Cast<long?>().FirstOrDefault()));
         Extras = CrmLogic.Extras(Input.ExtraJson);
         return Page();
     }
@@ -88,7 +90,7 @@ public sealed class EditModel(Biz biz) : PageModelBase
 
         Custom = [.. (await CrmLogic.FieldsAsync(biz, CrmEntity.Contact)).Where(f => !f.BuiltIn)];
         Hidden = [.. CrmLogic.Layout(biz, CrmEntity.Contact).Hidden];
-        Companies = Controls.Options.From(await CrmLogic.CompanyChoicesAsync(biz));
+        Companies = Controls.Options.From(await CrmLogic.CompanyChoiceAsync(biz, IdList.Parse(CompanyId).Cast<long?>().FirstOrDefault()));
         if (Contact is { } c)
         {
             Buttons = await CrmLogic.ButtonsAsync(biz, CrmEntity.Contact, k => CrmLogic.ValueOf(c, k));

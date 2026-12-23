@@ -216,7 +216,14 @@ public sealed class SelectTagHelper : FieldTagHelper
             sb.Append("<option value=\"\">").Append(WebUtility.HtmlEncode(Empty)).Append("</option>");
         }
 
-        foreach (var item in Items)
+        // A stored value that is no choice (any more) stays visible and chosen; without it the next save would empty the field.
+        var items = Items.ToList();
+        if (Empty is not null && current.Length > 0 && items.All(i => i.Value != current))
+        {
+            items.Add(new SelectListItem(current, current));
+        }
+
+        foreach (var item in items)
         {
             var selected = item.Selected || (current.Length > 0 && item.Value == current);
             sb.Append("<option value=\"").Append(WebUtility.HtmlEncode(item.Value)).Append('"').Append(selected ? " selected" : "").Append('>')
@@ -290,12 +297,20 @@ public sealed class PickerTagHelper : FieldTagHelper
 
     public bool Search { get; set; } = true;
 
+    /// <summary>For a list that is too long for the page: the address the picker asks while somebody types; <see cref="Items"/> is then only what is chosen.</summary>
+    public string? SourceUrl { get; set; }
+
     public string? Placeholder { get; set; }
 
     protected override string Control(string id, TagHelperAttributeList attributes)
     {
         var sb = new StringBuilder();
         sb.Append("<div class=\"mat-picker\" data-picker=\"select\"").Append(Multiple ? " data-multiple" : "").Append(Search ? " data-search" : "").Append(IsRequired ? "" : " data-clearable");
+        if (SourceUrl is not null)
+        {
+            sb.Append(" data-source-url=\"").Append(WebUtility.HtmlEncode(SourceUrl)).Append('"');
+        }
+
         if (Placeholder is not null)
         {
             sb.Append(" data-placeholder=\"").Append(WebUtility.HtmlEncode(Placeholder)).Append('"');

@@ -31,7 +31,7 @@
                     @if (Show("Salutation")) { <mt-select for="Input.Salutation" label="Anrede" items="salutations" empty="–" /> }
                     @if (Show("FirstName")) { <mt-input for="Input.FirstName" label="Vorname" autocomplete="given-name" /> }
                     <mt-input for="Input.LastName" label="Nachname" required="true" autocomplete="family-name" />
-                    @if (Show("CompanyName")) { <mt-picker for="CompanyId" label="Firma" items="Model.Companies" placeholder="Keine Firma" /> }
+                    @if (Show("CompanyName")) { <mt-picker for="CompanyId" label="Firma" items="Model.Companies" source-url="/api/crm/companies" placeholder="Keine Firma" /> }
                     @if (Show("Position")) { <mt-input for="Input.Position" label="Position" /> }
                     @if (Show("Email")) { <mt-input for="Input.Email" label="E-Mail" type="email" inputmode="email" /> }
                     @if (Show("Phone")) { <mt-input for="Input.Phone" label="Telefon" type="tel" /> }

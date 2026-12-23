@@ -356,6 +356,14 @@ app.MapGet("/api/admin/ai/models", async (long? id, AiProvider provider, string?
     return Results.Ok(new { error, models = models?.Select(m => new { id = m.Id, name = m.Name, free = m.Free }) });
 }).RequireAuthorization("Admin");
 
+// ------------------------------------------------------------------------------------------------ the long lists of the pickers (MatUi data-source-url)
+
+app.MapGet("/api/crm/companies", async (string? q, int? page, Biz biz) => PickerPage(await CrmLogic.SearchCompaniesAsync(biz, q, page ?? 1)));
+app.MapGet("/api/crm/contacts", async (string? q, int? page, Biz biz) => PickerPage(await CrmLogic.SearchContactsAsync(biz, q, page ?? 1)));
+
+static IResult PickerPage((List<Choice> Items, bool More) found)
+    => Results.Ok(new { items = found.Items.Select(c => new { value = c.Id, name = c.Name, description = c.Detail }), more = found.More });
+
 app.MapGet("/api/admin/ai/profiles/{id:long}/chatgpt", async (long id, Biz biz) =>
 {
     var status = await AiProfileLogic.ChatGptStatusAsync(biz, id);

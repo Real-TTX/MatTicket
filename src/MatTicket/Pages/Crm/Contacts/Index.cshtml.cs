@@ -33,7 +33,7 @@ public sealed class IndexModel(Biz biz) : PageModelBase
             Filters =
             [
                 new FilterSpec<Contact>("firma", "Firma", [new("ohne", "Ohne Firma"), .. companies.Take(200).Select(c => new FilterOption(c.Id.ToString(), c.Name))],
-                    (q, v) => v == "ohne" ? q.Where(c => c.CompanyId == null) : q.Where(c => c.CompanyId == long.Parse(v))),
+                    (q, v) => v == "ohne" ? q.Where(c => c.Company == null) : q.Where(c => c.CompanyId == long.Parse(v))),
                 .. CrmPage.SelectFilters<Contact>(fields, c => c.ExtraJson),
             ],
             Sorts = new Dictionary<string, (string, Func<IQueryable<Contact>, bool, IOrderedQueryable<Contact>>)>

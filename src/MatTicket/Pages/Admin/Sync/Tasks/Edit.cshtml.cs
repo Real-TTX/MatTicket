@@ -62,7 +62,7 @@ public sealed class EditModel(Biz biz) : PageModelBase
 
     public async Task<IActionResult> OnGetAsync(CrmEntity? target)
     {
-        if (!await LoadAsync(target))
+        if (!await LoadAsync(Id is null ? target : null))
         {
             return NotFound();
         }
@@ -132,17 +132,32 @@ public sealed class EditModel(Biz biz) : PageModelBase
 
     public async Task<IActionResult> OnPostRunAsync()
     {
-        var run = await SyncLogic.RunNowAsync(biz, Id ?? 0);
-        if (run.Ok)
+        // The button is in the form: what is typed there is saved first, and then that is what runs.
+        if (await OnPostAsync() is not RedirectToPageResult saved)
         {
-            Flash("Fertig: " + run.Message);
-        }
-        else
-        {
-            FlashError("Fehlgeschlagen: " + run.Message);
+            return Page();
         }
 
-        return RedirectToPage(new { id = Id });
+        try
+        {
+            var run = await SyncLogic.RunNowAsync(biz, Id ?? 0);
+            if (run.Ok)
+            {
+                Flash("Fertig: " + run.Message);
+            }
+            else
+            {
+                TempData.Remove("Flash");
+                FlashError("Fehlgeschlagen: " + run.Message);
+            }
+        }
+        catch (BizException ex)
+        {
+            TempData.Remove("Flash");
+            FlashError(ex.Message);
+        }
+
+        return saved;
     }
 
     public async Task<IActionResult> OnPostDeleteAsync()
@@ -168,7 +183,7 @@ public sealed class EditModel(Biz biz) : PageModelBase
         }
 
         Connections = Controls.Options.From(await SyncLogic.ConnectionChoicesAsync(biz));
-        Fields = await SyncLogic.TargetFieldsAsync(biz, Task?.Target ?? target ?? Input.Target);
+        Fields = await SyncLogic.TargetFieldsAsync(biz, target ?? Task?.Target ?? Input.Target);
         if (Task is not null)
         {
             Runs = await SyncLogic.RunsAsync(biz, Task.Id);

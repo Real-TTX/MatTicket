@@ -237,6 +237,19 @@ public static partial class SyncLogic
             throw new BizException("Bitte gib die Abfrage ein.", "Input.Query");
         }
 
+        // MySQL runs what stands in /*! ... */, so it is never taken for a comment.
+        if (q.Contains("/*!", StringComparison.Ordinal))
+        {
+            throw new BizException("Die Abfrage darf keine ausführbaren Kommentare (/*! … */) enthalten.", "Input.Query");
+        }
+
+        // Words and semicolons inside texts, quoted names and comments mean nothing ("WHERE Status = 'delete'").
+        q = QuotedRegex().Replace(q, " x ").Trim();
+        if (q.StartsWith("x ", StringComparison.Ordinal))
+        {
+            q = q[2..].TrimStart();
+        }
+
         if (!StartRegex().IsMatch(q))
         {
             throw new BizException("Die Abfrage muss mit SELECT oder WITH beginnen.", "Input.Query");
@@ -251,8 +264,11 @@ public static partial class SyncLogic
     [GeneratedRegex(@"^(select|with)\b", RegexOptions.IgnoreCase)]
     private static partial Regex StartRegex();
 
-    [GeneratedRegex(@"\b(insert|update|delete|merge|drop|alter|create|truncate|grant|revoke|exec|execute|call|into)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(insert|update|delete|merge|drop|alter|create|truncate|grant|revoke|deny|exec|execute|call|into|shutdown|backup|restore|dbcc|kill|reconfigure)\b", RegexOptions.IgnoreCase)]
     private static partial Regex WriteRegex();
+
+    [GeneratedRegex(@"'(?:[^']|'')*'|""(?:[^""]|"""")*""|`[^`]*`|\[[^\]]*\]|--[^\n]*|/\*.*?\*/", RegexOptions.Singleline)]
+    private static partial Regex QuotedRegex();
 
     /// <summary>The first ten rows of a query (the page shows them to choose the columns).</summary>
     public static async Task<SyncPreview> PreviewAsync(Biz biz, long connectionId, string query)
@@ -263,25 +279,25 @@ public static partial class SyncLogic
         try
         {
             var rows = new List<IReadOnlyList<string>>();
-            IReadOnlyList<string> columns = [];
-            await ReadAsync(connection.Kind, biz.Secrets.Unprotect(connection.ConnectionStringProtected), query, 10, (names, values) =>
-            {
-                columns = names;
-                rows.Add([.. values.Select(v => Text(v) ?? "")]);
-            }, CancellationToken.None);
+            var columns = await ReadAsync(connection.Kind, biz.Secrets.Unprotect(connection.ConnectionStringProtected), query, 10,
+                (_, values) => rows.Add([.. values.Select(v => Text(v) ?? "")]), CancellationToken.None);
             return new SyncPreview(columns, rows, null);
         }
-        catch (Exception ex) when (ex is DbException or InvalidOperationException or ArgumentException or TimeoutException or OperationCanceledException or System.Net.Sockets.SocketException)
+        catch (Exception ex)
         {
-            return new SyncPreview([], [], ex.Message);
+            // Whatever the other database answers (a driver throws many kinds) is for the administrator who wrote the query.
+            return new SyncPreview([], [], ex.GetBaseException().Message);
         }
     }
 
-    private static async Task ReadAsync(ConnectionKind kind, string connectionString, string query, int max, Action<IReadOnlyList<string>, object?[]> row, CancellationToken ct)
+    /// <summary>Reads up to <paramref name="max"/> rows in a transaction that is never committed; returns the names of the columns (also without rows).</summary>
+    private static async Task<IReadOnlyList<string>> ReadAsync(ConnectionKind kind, string connectionString, string query, int max, Action<IReadOnlyList<string>, object?[]> row, CancellationToken ct)
     {
         await using var connection = Create(kind, connectionString);
         await connection.OpenAsync(ct);
-        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct);
+        await using var transaction = connection is MySqlConnector.MySqlConnection mySql
+            ? await mySql.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, isReadOnly: true, ct)
+            : await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct);
         if (kind == ConnectionKind.PostgreSql)
         {
             await using var readOnly = connection.CreateCommand();
@@ -309,19 +325,44 @@ public static partial class SyncLogic
             count++;
         }
 
-        await transaction.RollbackAsync(ct);
+        // There may be more: stop the statement before the reader closes, or closing it would fetch the rest of a large result.
+        if (count >= max)
+        {
+            command.Cancel();
+        }
+
+        // No explicit rollback: the reader is still open here. Leaving the method closes the reader first and then the transaction, which rolls back.
+        return names;
     }
 
     private static string? Text(object? value) => value switch
     {
         null => null,
+        bool b => b ? "true" : "false",
+        DateTime { Kind: DateTimeKind.Utc } utc => Text(DateTime.SpecifyKind(Fmt.Local(utc), DateTimeKind.Unspecified)),
+        DateTimeOffset o => Text(o.UtcDateTime),
         DateTime d => d.ToString(d.TimeOfDay == TimeSpan.Zero ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+        DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        TimeOnly t => t.ToString("HH:mm", CultureInfo.InvariantCulture),
         IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
         byte[] => null,
         _ => value.ToString(),
     };
 
+    /// <summary>The value of a column the way a custom field of this type stores it (yes and no come as 1 and 0 from many databases, dates with a time).</summary>
+    internal static string? ForField(CustomFieldType type, string? value) => (type, value?.ToLowerInvariant()) switch
+    {
+        (_, null) => null,
+        (CustomFieldType.Bool, "1" or "true" or "t" or "y" or "yes" or "j" or "ja") => "true",
+        (CustomFieldType.Bool, "0" or "false" or "f" or "n" or "no" or "nein") => "false",
+        (CustomFieldType.Date, { Length: > 10 } d) when DateOnly.TryParseExact(d[..10], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) => d[..10],
+        _ => value,
+    };
+
     // ================================================================================================ a run
+
+    /// <summary>The tasks that run right now: two runs of one task at the same time would create every new record twice. The app is one process.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Database, long Task), bool> Running = new();
 
     /// <summary>Starts a task now (the button); the scheduler calls <see cref="RunInternalAsync"/> the same way.</summary>
     public static async Task<SyncRun> RunNowAsync(Biz biz, long id)
@@ -334,15 +375,38 @@ public static partial class SyncLogic
 
     internal static async Task<SyncRun> RunInternalAsync(MtDbContext db, Configuration.SecretProtector secrets, long taskId, bool manual, TimeProvider clock, CancellationToken ct)
     {
-        var task = await db.SyncTask.Include(t => t.DataConnection).FirstAsync(t => t.Id == taskId, ct);
+        var lockKey = (db.Database.GetDbConnection().Database, taskId);
+        if (!Running.TryAdd(lockKey, true))
+        {
+            throw new BizException("Diese Aufgabe läuft gerade schon.");
+        }
+
+        try
+        {
+            return await RunLockedAsync(db, secrets, taskId, manual, clock, ct);
+        }
+        finally
+        {
+            Running.TryRemove(lockKey, out _);
+        }
+    }
+
+    private static async Task<SyncRun> RunLockedAsync(MtDbContext db, Configuration.SecretProtector secrets, long taskId, bool manual, TimeProvider clock, CancellationToken ct)
+    {
+        var task = await db.SyncTask.Include(t => t.DataConnection).FirstOrDefaultAsync(t => t.Id == taskId, ct) ?? throw new BizException("Die Aufgabe gibt es nicht mehr.");
         var run = new SyncRun { SyncTaskId = task.Id, StartDate = clock.GetUtcNow().UtcDateTime, Manual = manual };
-        db.SyncRun.Add(run);
         try
         {
             CheckQuery(task.Query);
-            var mappings = Mappings(task);
+            if (task.DataConnection is null)
+            {
+                throw new InvalidOperationException("Die Verbindung der Aufgabe gibt es nicht mehr.");
+            }
+
+            var types = await db.CustomField.AsNoTracking().Where(f => f.Entity == task.Target).ToDictionaryAsync(f => "x." + f.Key, f => f.Type, ct);
+            var mappings = Mappings(task).Where(m => !m.Field.StartsWith("x.", StringComparison.Ordinal) || types.ContainsKey(m.Field)).ToList();
             var rows = new List<Dictionary<string, string?>>();
-            await ReadAsync(task.DataConnection!.Kind, secrets.Unprotect(task.DataConnection.ConnectionStringProtected), task.Query, MaxRows + 1, (names, values) =>
+            var columns = await ReadAsync(task.DataConnection.Kind, secrets.Unprotect(task.DataConnection.ConnectionStringProtected), task.Query, MaxRows + 1, (names, values) =>
             {
                 var r = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
                 for (var i = 0; i < names.Count; i++)
@@ -358,11 +422,23 @@ public static partial class SyncLogic
                 throw new InvalidOperationException($"Die Abfrage liefert mehr als {MaxRows:N0} Zeilen. Bitte schränke sie ein.");
             }
 
-            if (rows.Count > 0 && !rows[0].ContainsKey(task.KeyColumn))
+            // A renamed column would quietly empty the field (or cut every contact off its company): the run stops instead.
+            var missing = new[] { task.KeyColumn, task.CompanyKeyColumn }.Concat(mappings.Select(m => m.Column))
+                .Where(c => !string.IsNullOrEmpty(c) && !columns.Contains(c, StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (missing.Count > 0)
             {
-                throw new InvalidOperationException($"Die Schlüsselspalte „{task.KeyColumn}“ ist nicht im Ergebnis.");
+                throw new InvalidOperationException($"Diese Spalten sind nicht im Ergebnis der Abfrage: {string.Join(", ", missing)}.");
             }
 
+            foreach (var m in mappings.Where(m => types.ContainsKey(m.Field)))
+            {
+                foreach (var r in rows)
+                {
+                    r["\n" + m.Field] = ForField(types[m.Field], r.GetValueOrDefault(m.Column));
+                }
+            }
+
+            mappings = [.. mappings.Select(m => types.ContainsKey(m.Field) ? m with { Column = "\n" + m.Field } : m)];
             run.Read = rows.Count;
             var byKey = new Dictionary<string, Dictionary<string, string?>>(StringComparer.Ordinal);
             foreach (var r in rows)
@@ -375,28 +451,31 @@ public static partial class SyncLogic
             }
 
             var now = clock.GetUtcNow().UtcDateTime;
+            var ambiguous = 0;
             if (task.Target == CrmEntity.Company)
             {
                 await SyncCompaniesAsync(db, task, mappings, byKey, run, now, ct);
             }
             else
             {
-                await SyncContactsAsync(db, task, mappings, byKey, run, now, ct);
+                ambiguous = await SyncContactsAsync(db, task, mappings, byKey, run, now, ct);
             }
 
             run.Ok = true;
             run.Message = $"{run.Read} gelesen, {run.Created} neu, {run.Updated} geändert, {run.Unchanged} unverändert" +
-                (run.Deleted > 0 ? $", {run.Deleted} entfernt" : "") + (run.Skipped > 0 ? $", {run.Skipped} übersprungen (ohne oder doppelter Schlüssel)" : "") + ".";
+                (run.Deleted > 0 ? $", {run.Deleted} entfernt" : "") + (run.Skipped > 0 ? $", {run.Skipped} übersprungen (ohne Name, ohne oder doppelter Schlüssel)" : "") +
+                (ambiguous > 0 ? $", bei {ambiguous} ist die Firma nicht eindeutig" : "") + ".";
         }
-        catch (Exception ex) when (ex is DbException or InvalidOperationException or ArgumentException or TimeoutException or BizException or System.Net.Sockets.SocketException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
+            // Nothing of the run was saved (it is one SaveChanges), only its outcome is.
             db.ChangeTracker.Clear();
-            db.SyncRun.Add(run);
-            task = await db.SyncTask.FirstAsync(t => t.Id == taskId, ct);
-            run.Ok = false;
-            run.Message = ex.Message.Length > 900 ? ex.Message[..900] : ex.Message;
+            task = await db.SyncTask.FirstOrDefaultAsync(t => t.Id == taskId, ct) ?? throw new BizException("Die Aufgabe gibt es nicht mehr.");
+            var message = ex.GetBaseException().Message;
+            run = new SyncRun { SyncTaskId = taskId, StartDate = run.StartDate, Manual = manual, Read = run.Read, Ok = false, Message = message.Length > 900 ? message[..900] : message };
         }
 
+        db.SyncRun.Add(run);
         run.EndDate = clock.GetUtcNow().UtcDateTime;
         task.LastRunDate = run.StartDate;
         task.LastRunOk = run.Ok;
@@ -405,20 +484,41 @@ public static partial class SyncLogic
         return run;
     }
 
+    /// <summary>A source that is empty for a moment (a wrong filter, an unfinished import over there) must not remove every customer here.</summary>
+    private static void RequireRows(SyncTask task, int found, int existing)
+    {
+        if (task.DeleteMissing && found == 0 && existing > 0)
+        {
+            throw new InvalidOperationException($"Die Abfrage liefert keinen Datensatz mit Schlüssel. Es wurde nichts entfernt ({existing} vorhandene Datensätze bleiben).");
+        }
+    }
+
+    private static bool HasValue(List<SyncMapping> mappings, Dictionary<string, string?> row, string field)
+        => mappings.Any(m => m.Field == field && !string.IsNullOrWhiteSpace(row.GetValueOrDefault(m.Column)));
+
     private static async Task SyncCompaniesAsync(MtDbContext db, SyncTask task, List<SyncMapping> mappings, Dictionary<string, Dictionary<string, string?>> rows, SyncRun run, DateTime now, CancellationToken ct)
     {
-        var existing = await db.Company.Where(c => c.SyncTaskId == task.Id).ToListAsync(ct);
-        var byKey = existing.Where(c => c.ExternalId != null).GroupBy(c => c.ExternalId!).ToDictionary(g => g.Key, g => g.First());
+        // With the deleted ones: a record that comes back in the source is the same customer again, with their tickets and contacts.
+        var all = await db.Company.IgnoreQueryFilters().Where(c => c.SyncTaskId == task.Id).ToListAsync(ct);
+        var existing = all.Where(c => c.UpdateState != UpdateState.Deleted).ToList();
+        RequireRows(task, rows.Count, existing.Count);
+        var byKey = all.Where(c => c.ExternalId != null).GroupBy(c => c.ExternalId!).ToDictionary(g => g.Key, g => g.OrderBy(c => c.UpdateState == UpdateState.Deleted).ThenByDescending(c => c.Id).First());
         foreach (var (key, row) in rows)
         {
+            if (!HasValue(mappings, row, "Name"))
+            {
+                run.Skipped++;
+                continue;
+            }
+
             var company = byKey.GetValueOrDefault(key);
             var isNew = company is null;
             company ??= new Company { SyncTaskId = task.Id, ExternalId = key };
             var changed = Apply(mappings, row, (field, value) => SetCompany(company, field, value));
-            if (string.IsNullOrWhiteSpace(company.Name))
+            if (company.UpdateState == UpdateState.Deleted)
             {
-                run.Skipped++;
-                continue;
+                company.UpdateState = UpdateState.Updated;
+                changed = true;
             }
 
             if (isNew)
@@ -450,35 +550,61 @@ public static partial class SyncLogic
         await db.SaveChangesAsync(ct);
     }
 
-    private static async Task SyncContactsAsync(MtDbContext db, SyncTask task, List<SyncMapping> mappings, Dictionary<string, Dictionary<string, string?>> rows, SyncRun run, DateTime now, CancellationToken ct)
+    /// <summary>Returns how many contacts kept their company because the key fits several companies.</summary>
+    private static async Task<int> SyncContactsAsync(MtDbContext db, SyncTask task, List<SyncMapping> mappings, Dictionary<string, Dictionary<string, string?>> rows, SyncRun run, DateTime now, CancellationToken ct)
     {
-        var existing = await db.Contact.Where(c => c.SyncTaskId == task.Id).ToListAsync(ct);
-        var byKey = existing.Where(c => c.ExternalId != null).GroupBy(c => c.ExternalId!).ToDictionary(g => g.Key, g => g.First());
-        var companies = task.CompanyKeyColumn is null
-            ? []
-            : await db.Company.AsNoTracking().Where(c => c.ExternalId != null).Select(c => new { c.Id, c.ExternalId }).ToListAsync(ct);
-        var companyByKey = companies.GroupBy(c => c.ExternalId!).ToDictionary(g => g.Key, g => g.First().Id);
+        var all = await db.Contact.IgnoreQueryFilters().Where(c => c.SyncTaskId == task.Id).ToListAsync(ct);
+        var existing = all.Where(c => c.UpdateState != UpdateState.Deleted).ToList();
+        RequireRows(task, rows.Count, existing.Count);
+        var byKey = all.Where(c => c.ExternalId != null).GroupBy(c => c.ExternalId!).ToDictionary(g => g.Key, g => g.OrderBy(c => c.UpdateState == UpdateState.Deleted).ThenByDescending(c => c.Id).First());
+
+        // The key of a company is only unique within its source: the companies of the same connection come first, and a key that still fits several is left alone.
+        var companyByKey = new Dictionary<string, long?>();
+        if (task.CompanyKeyColumn is not null)
+        {
+            var siblings = await db.SyncTask.IgnoreQueryFilters().Where(t => t.DataConnectionId == task.DataConnectionId).Select(t => t.Id).ToListAsync(ct);
+            var companies = await db.Company.AsNoTracking().Where(c => c.ExternalId != null).Select(c => new { c.Id, c.ExternalId, c.SyncTaskId }).ToListAsync(ct);
+            foreach (var g in companies.GroupBy(c => c.ExternalId!))
+            {
+                var same = g.Where(c => c.SyncTaskId is { } t && siblings.Contains(t)).ToList();
+                companyByKey[g.Key] = same.Count == 1 ? same[0].Id : same.Count == 0 && g.Count() == 1 ? g.First().Id : null;
+            }
+        }
+
+        var ambiguous = 0;
         foreach (var (key, row) in rows)
         {
+            if (!HasValue(mappings, row, "LastName"))
+            {
+                run.Skipped++;
+                continue;
+            }
+
             var contact = byKey.GetValueOrDefault(key);
             var isNew = contact is null;
             contact ??= new Contact { SyncTaskId = task.Id, ExternalId = key };
             var changed = Apply(mappings, row, (field, value) => SetContact(contact, field, value));
+            if (contact.UpdateState == UpdateState.Deleted)
+            {
+                contact.UpdateState = UpdateState.Updated;
+                changed = true;
+            }
+
             if (task.CompanyKeyColumn is { } column)
             {
                 var companyKey = row.GetValueOrDefault(column);
-                var companyId = companyKey is null ? null : companyByKey.TryGetValue(companyKey, out var cid) ? cid : (long?)null;
+                long? companyId = null;
+                if (!string.IsNullOrEmpty(companyKey) && companyByKey.TryGetValue(companyKey, out var match))
+                {
+                    companyId = match ?? contact.CompanyId;
+                    ambiguous += match is null ? 1 : 0;
+                }
+
                 if (contact.CompanyId != companyId)
                 {
                     contact.CompanyId = companyId;
                     changed = true;
                 }
-            }
-
-            if (string.IsNullOrWhiteSpace(contact.LastName))
-            {
-                run.Skipped++;
-                continue;
             }
 
             if (isNew)
@@ -508,6 +634,7 @@ public static partial class SyncLogic
         }
 
         await db.SaveChangesAsync(ct);
+        return ambiguous;
     }
 
     private static bool Apply(List<SyncMapping> mappings, Dictionary<string, string?> row, Func<string, string?, bool> set)
@@ -526,8 +653,8 @@ public static partial class SyncLogic
 
     private static bool SetCompany(Company c, string field, string? value)
     {
-        string? old = CrmLogic.ValueOf(c, field);
-        if (old == value)
+        value = field == "Website" ? CrmLogic.NormalizeUrl(value) : value;
+        if ((CrmLogic.ValueOf(c, field) ?? "") == (value ?? ""))
         {
             return false;
         }
@@ -568,7 +695,8 @@ public static partial class SyncLogic
             "CustomerNumber" => c.CustomerNumber,
             _ => CrmLogic.ValueOf(c, field),
         };
-        if (old == value)
+        value = field == "Email" ? value?.ToLowerInvariant() : value;
+        if ((old ?? "") == (value ?? ""))
         {
             return false;
         }
@@ -579,7 +707,7 @@ public static partial class SyncLogic
             case "FirstName": c.FirstName = value ?? ""; break;
             case "LastName": c.LastName = value ?? ""; break;
             case "Position": c.Position = value; break;
-            case "Email": c.Email = value?.ToLowerInvariant(); break;
+            case "Email": c.Email = value; break;
             case "Phone": c.Phone = value; break;
             case "Mobile": c.Mobile = value; break;
             case "CustomerNumber": c.CustomerNumber = value; break;
@@ -642,11 +770,23 @@ public sealed class SyncScheduler(IServiceScopeFactory scopes, TimeProvider cloc
                     var user = runScope.ServiceProvider.GetRequiredService<ICurrentUser>();
                     using (user.RunAs(null, "Sync"))
                     {
-                        await SyncLogic.RunInternalAsync(runDb, runScope.ServiceProvider.GetRequiredService<Configuration.SecretProtector>(), task.Id, manual: false, clock, stoppingToken);
+                        // One task that fails must not keep the others waiting.
+                        try
+                        {
+                            await SyncLogic.RunInternalAsync(runDb, runScope.ServiceProvider.GetRequiredService<Configuration.SecretProtector>(), task.Id, manual: false, clock, stoppingToken);
+                        }
+                        catch (BizException)
+                        {
+                            // It is running already (somebody pressed the button), or it was deleted a moment ago.
+                        }
+                        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                        {
+                            logger.LogError(ex, "The sync task {Task} failed.", task.Id);
+                        }
                     }
                 }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
                 logger.LogError(ex, "The sync scheduler failed.");
             }

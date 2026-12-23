@@ -155,16 +155,17 @@ public static class CrmLogic
         }
 
         var company = id is { } existing ? await biz.Db.Company.FirstOrDefaultAsync(c => c.Id == existing) ?? throw new BizException("Die Firma gibt es nicht mehr.") : new Company();
+        var shown = Posted(biz, CrmEntity.Company, id);
         company.Name = name;
-        company.CustomerNumber = OrganizationLogic.Clean(input.CustomerNumber);
-        company.Street = OrganizationLogic.Clean(input.Street);
-        company.PostalCode = OrganizationLogic.Clean(input.PostalCode);
-        company.City = OrganizationLogic.Clean(input.City);
-        company.Country = OrganizationLogic.Clean(input.Country);
-        company.Phone = OrganizationLogic.Clean(input.Phone);
-        company.Email = OrganizationLogic.Clean(input.Email);
-        company.Website = NormalizeUrl(input.Website);
-        company.Notes = OrganizationLogic.Clean(input.Notes);
+        company.CustomerNumber = shown("CustomerNumber", company.CustomerNumber, input.CustomerNumber);
+        company.Street = shown("Street", company.Street, input.Street);
+        company.PostalCode = shown("PostalCode", company.PostalCode, input.PostalCode);
+        company.City = shown("City", company.City, input.City);
+        company.Country = shown("Country", company.Country, input.Country);
+        company.Phone = shown("Phone", company.Phone, input.Phone);
+        company.Email = shown("Email", company.Email, input.Email);
+        company.Website = NormalizeUrl(shown("Website", company.Website, input.Website));
+        company.Notes = shown("Notes", company.Notes, input.Notes);
         company.ExtraJson = await MergeExtrasAsync(biz, CrmEntity.Company, company.ExtraJson, extras);
         if (id is null)
         {
@@ -182,13 +183,47 @@ public static class CrmLogic
         var company = await biz.Db.Company.FirstOrDefaultAsync(c => c.Id == id) ?? throw new BizException("Die Firma gibt es nicht mehr.");
         biz.Db.Company.Remove(company);
         await biz.Db.SaveChangesAsync();
+        // The delete is a mark on the row, so the database does not clear the link of the contacts by itself.
+        await biz.Db.Contact.Where(c => c.CompanyId == id).ExecuteUpdateAsync(s => s.SetProperty(c => c.CompanyId, (long?)null));
         await biz.Log.LogAsync("Firma gelöscht", nameof(Company), id, company.Name);
     }
 
-    public static async Task<List<Choice>> CompanyChoicesAsync(Biz biz)
+    public static async Task<List<Choice>> CompanyChoicesAsync(Biz biz, int take = 200)
     {
         biz.RequireAgent();
-        return await biz.Db.Company.AsNoTracking().OrderBy(c => c.Name).Take(2000).Select(c => new Choice(c.Id, c.Name, c.CustomerNumber ?? c.City, null)).ToListAsync();
+        return await biz.Db.Company.AsNoTracking().OrderBy(c => c.Name).Take(take).Select(c => new Choice(c.Id, c.Name, c.CustomerNumber ?? c.City, null)).ToListAsync();
+    }
+
+    /// <summary>What a picker shows before anything was searched: the record that is chosen.</summary>
+    public static async Task<List<Choice>> CompanyChoiceAsync(Biz biz, long? id)
+    {
+        biz.RequireAgent();
+        return id is null ? [] : await biz.Db.Company.AsNoTracking().Where(c => c.Id == id).Select(c => new Choice(c.Id, c.Name, c.CustomerNumber ?? c.City, null)).ToListAsync();
+    }
+
+    public const int SearchPage = 30;
+
+    /// <summary>A page of the companies a picker searches (name, customer number, town); one more than a page means there are more.</summary>
+    public static async Task<(List<Choice> Items, bool More)> SearchCompaniesAsync(Biz biz, string? text, int page)
+    {
+        biz.RequireAgent();
+        var query = biz.Db.Company.AsNoTracking();
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            var like = Services.Like.Contains(text);
+            query = query.Where(c => EF.Functions.ILike(c.Name, like) || EF.Functions.ILike(c.CustomerNumber!, like) || EF.Functions.ILike(c.City!, like));
+        }
+
+        var found = await query.OrderBy(c => c.Name).ThenBy(c => c.Id).Skip((Math.Clamp(page, 1, 1000) - 1) * SearchPage).Take(SearchPage + 1)
+            .Select(c => new Choice(c.Id, c.Name, c.CustomerNumber ?? c.City, null)).ToListAsync();
+        return (found.Take(SearchPage).ToList(), found.Count > SearchPage);
+    }
+
+    /// <summary>What a save does with a built-in field: a field that is hidden under "Ansicht" is not on the page, so the record keeps its value.</summary>
+    private static Func<string, string?, string?, string?> Posted(Biz biz, CrmEntity entity, long? id)
+    {
+        var hidden = id is null ? [] : Layout(biz, entity).Hidden;
+        return (key, old, posted) => hidden.Contains(key) ? old : OrganizationLogic.Clean(posted);
     }
 
     // ================================================================================================ contacts
@@ -224,20 +259,25 @@ public static class CrmLogic
         }
 
         var contact = id is { } existing ? await biz.Db.Contact.FirstOrDefaultAsync(c => c.Id == existing) ?? throw new BizException("Den Kontakt gibt es nicht mehr.") : new Contact();
-        contact.CompanyId = input.CompanyId;
-        contact.Salutation = OrganizationLogic.Clean(input.Salutation);
-        contact.FirstName = (input.FirstName ?? "").Trim();
+        var shown = Posted(biz, CrmEntity.Contact, id);
+        if (id is null || !Layout(biz, CrmEntity.Contact).Hidden.Contains("CompanyName"))
+        {
+            contact.CompanyId = input.CompanyId;
+        }
+
+        contact.Salutation = shown("Salutation", contact.Salutation, input.Salutation);
+        contact.FirstName = shown("FirstName", contact.FirstName, input.FirstName) ?? "";
         contact.LastName = input.LastName.Trim();
-        contact.Position = OrganizationLogic.Clean(input.Position);
-        contact.Email = OrganizationLogic.Clean(input.Email)?.ToLowerInvariant();
-        contact.Phone = OrganizationLogic.Clean(input.Phone);
-        contact.Mobile = OrganizationLogic.Clean(input.Mobile);
-        contact.CustomerNumber = OrganizationLogic.Clean(input.CustomerNumber);
-        contact.Street = OrganizationLogic.Clean(input.Street);
-        contact.PostalCode = OrganizationLogic.Clean(input.PostalCode);
-        contact.City = OrganizationLogic.Clean(input.City);
-        contact.Country = OrganizationLogic.Clean(input.Country);
-        contact.Notes = OrganizationLogic.Clean(input.Notes);
+        contact.Position = shown("Position", contact.Position, input.Position);
+        contact.Email = shown("Email", contact.Email, input.Email)?.ToLowerInvariant();
+        contact.Phone = shown("Phone", contact.Phone, input.Phone);
+        contact.Mobile = shown("Mobile", contact.Mobile, input.Mobile);
+        contact.CustomerNumber = shown("CustomerNumber", contact.CustomerNumber, input.CustomerNumber);
+        contact.Street = shown("Street", contact.Street, input.Street);
+        contact.PostalCode = shown("PostalCode", contact.PostalCode, input.PostalCode);
+        contact.City = shown("City", contact.City, input.City);
+        contact.Country = shown("Country", contact.Country, input.Country);
+        contact.Notes = shown("Notes", contact.Notes, input.Notes);
         contact.ExtraJson = await MergeExtrasAsync(biz, CrmEntity.Contact, contact.ExtraJson, extras);
         if (id is null)
         {
@@ -258,11 +298,28 @@ public static class CrmLogic
         await biz.Log.LogAsync("Kontakt gelöscht", nameof(Contact), id, contact.FullName);
     }
 
-    public static async Task<List<Choice>> ContactChoicesAsync(Biz biz)
+    /// <summary>What a picker shows before anything was searched: the contact that is chosen.</summary>
+    public static async Task<List<Choice>> ContactChoiceAsync(Biz biz, long? id)
     {
         biz.RequireAgent();
-        return await biz.Db.Contact.AsNoTracking().OrderBy(c => c.LastName).ThenBy(c => c.FirstName).Take(3000)
+        return id is null ? [] : await biz.Db.Contact.AsNoTracking().Where(c => c.Id == id)
             .Select(c => new Choice(c.Id, (c.FirstName + " " + c.LastName).Trim(), c.Company != null ? c.Company.Name : c.Email, null)).ToListAsync();
+    }
+
+    /// <summary>A page of the contacts a picker searches (name, address, company).</summary>
+    public static async Task<(List<Choice> Items, bool More)> SearchContactsAsync(Biz biz, string? text, int page)
+    {
+        biz.RequireAgent();
+        var query = biz.Db.Contact.AsNoTracking();
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            var like = Services.Like.Contains(text);
+            query = query.Where(c => EF.Functions.ILike(c.FirstName + " " + c.LastName, like) || EF.Functions.ILike(c.Email!, like) || EF.Functions.ILike(c.Company!.Name, like));
+        }
+
+        var found = await query.OrderBy(c => c.LastName).ThenBy(c => c.FirstName).ThenBy(c => c.Id).Skip((Math.Clamp(page, 1, 1000) - 1) * SearchPage).Take(SearchPage + 1)
+            .Select(c => new Choice(c.Id, (c.FirstName + " " + c.LastName).Trim(), c.Company != null ? c.Company.Name : c.Email, null)).ToListAsync();
+        return (found.Take(SearchPage).ToList(), found.Count > SearchPage);
     }
 
     /// <summary>The tickets of a company or a contact that the person may see, newest first.</summary>
@@ -298,17 +355,8 @@ public static class CrmLogic
                 continue;
             }
 
-            var ok = f.Type switch
-            {
-                CustomFieldType.Number => decimal.TryParse(value.Replace(',', '.'), NumberStyles.Number, CultureInfo.InvariantCulture, out _),
-                CustomFieldType.Date => DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
-                CustomFieldType.Email => FormEngine.IsEmail(value),
-                CustomFieldType.Url => Uri.TryCreate(NormalizeUrl(value), UriKind.Absolute, out _),
-                CustomFieldType.Select => CategoryLogic.ParseOptions(f.Options).Any(o => o.Label == value || o.Value == value),
-                CustomFieldType.Bool => value is "true" or "false",
-                _ => true,
-            };
-            if (!ok)
+            // A value that is already there (from a sync, or from before a choice was removed) may stay as it is.
+            if (!IsValid(f.Type, f.Options, value) && value != values.GetValueOrDefault(f.Key))
             {
                 throw new BizException($"„{f.Label}“ hat keinen gültigen Wert.", field);
             }
@@ -318,6 +366,17 @@ public static class CrmLogic
 
         return JsonSerializer.Serialize(values, Json);
     }
+
+    private static bool IsValid(CustomFieldType type, string? options, string value) => type switch
+    {
+        CustomFieldType.Number => decimal.TryParse(value.Replace(',', '.'), NumberStyles.Number, CultureInfo.InvariantCulture, out _),
+        CustomFieldType.Date => DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
+        CustomFieldType.Email => FormEngine.IsEmail(value),
+        CustomFieldType.Url => Uri.TryCreate(NormalizeUrl(value), UriKind.Absolute, out _),
+        CustomFieldType.Select => CategoryLogic.ParseOptions(options).Any(o => o.Label == value || o.Value == value),
+        CustomFieldType.Bool => value is "true" or "false",
+        _ => true,
+    };
 
     internal static string? NormalizeUrl(string? url)
     {
@@ -365,6 +424,32 @@ public static class CrmLogic
         }
 
         var field = id is { } existing ? await biz.Db.CustomField.FirstOrDefaultAsync(f => f.Id == existing) ?? throw new BizException("Das Feld gibt es nicht mehr.") : new CustomField();
+        if (id is not null)
+        {
+            // The records keep the values under the key: another key (or the other kind of record) would leave them all behind.
+            if (field.Key != key)
+            {
+                throw new BizException("Der Schlüssel eines vorhandenen Felds lässt sich nicht ändern, sonst wären seine Werte weg.", "Input.Key");
+            }
+
+            if (field.Entity != input.Entity)
+            {
+                throw new BizException("Ein vorhandenes Feld bleibt bei Firmen oder Kontakten. Lege dort ein neues an.", "Input.Entity");
+            }
+
+            if (field.Type != input.Type)
+            {
+                var stored = input.Entity == CrmEntity.Company
+                    ? await biz.Db.Company.AsNoTracking().Select(c => c.ExtraJson).ToListAsync()
+                    : await biz.Db.Contact.AsNoTracking().Select(c => c.ExtraJson).ToListAsync();
+                var lost = stored.Count(json => Extras(json).TryGetValue(key, out var v) && v.Length > 0 && !IsValid(input.Type, input.Options, v));
+                if (lost > 0)
+                {
+                    throw new BizException($"{lost} Datensätze haben einen Wert, der nicht zu dieser Art passt. Ändere zuerst die Werte oder lege ein neues Feld an.", "Input.Type");
+                }
+            }
+        }
+
         field.Entity = input.Entity;
         field.Key = key;
         field.Label = label;
@@ -429,7 +514,8 @@ public static class CrmLogic
                 throw new BizException("Diese Art von Adresse ist nicht erlaubt.", "Input.Template");
             }
 
-            if (!template.Contains(':'))
+            // One placeholder alone ({Website}) is the address itself.
+            if (!template.Contains(':') && !IsWholeAddress(template))
             {
                 throw new BizException("Die Vorlage muss eine vollständige Adresse sein (https://… oder ein eigenes Schema wie dynamicsnav://…).", "Input.Template");
             }
@@ -471,6 +557,8 @@ public static class CrmLogic
         _ => "external",
     };
 
+    private static bool IsWholeAddress(string template) => Placeholders.Names(template) is [var name] && template == "{" + name + "}";
+
     /// <summary>The buttons of a record with their addresses filled in; a button whose placeholders are all empty is left out.</summary>
     public static async Task<List<CrmButton>> ButtonsAsync(Biz biz, CrmEntity entity, Func<string, string?> value)
     {
@@ -482,6 +570,17 @@ public static class CrmLogic
             var names = Placeholders.Names(a.Template);
             if (names.Count > 0 && names.All(n => string.IsNullOrWhiteSpace(value(n))))
             {
+                continue;
+            }
+
+            if (a.Kind == ViewActionKind.Link && IsWholeAddress(a.Template))
+            {
+                // The value is the address, so it is not encoded; only a web address is opened.
+                if (Uri.TryCreate(NormalizeUrl(value(names[0])), UriKind.Absolute, out var address) && address.Scheme is "http" or "https")
+                {
+                    buttons.Add(new CrmButton(a.Label, a.Icon, address.AbsoluteUri, a.Kind, a.NewWindow));
+                }
+
                 continue;
             }
 
