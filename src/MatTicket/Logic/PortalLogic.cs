@@ -493,6 +493,8 @@ public static class PortalLogic
 
         biz.Db.Ticket.Add(ticket);
         await biz.Db.SaveChangesAsync();
+        MailQueue.Add(biz.Db, MailKind.Received, ticket.Id);
+        MailQueue.Add(biz.Db, MailKind.TeamNew, ticket.Id);
         await TicketLogic.NumberAsync(biz.Db, ticket);
         var origin = ticket.RequesterUserId is not null ? $", angemeldet als {viewer.Name} ({viewer.Email})" : viewer.IsStaff ? $", erfasst von {viewer.Name}" : "";
         await TicketLogic.AddSystemAsync(biz.Db, ticket.Id, $"Ticket über das Formular „{form.Form.Name}“ (Version {form.Version}) angelegt{origin}.");
@@ -501,7 +503,7 @@ public static class PortalLogic
             await TicketLogic.AddSystemAsync(biz.Db, ticket.Id, $"Im Formular hat die KI geantwortet (Lauf #{session.AiRunId}); der Kunde fand das {(session.AiHelped == true ? "hilfreich" : "nicht ausreichend")}:\n\n{HtmlSafe.ToText(session.AiHtml)}");
         }
 
-        biz.Service<MailQueue>().TicketCreated(ticket.Id, toCustomer: true);
+
         biz.Service<AiQueue>().Enqueue(new AiTicketJob(ticket.Id, form.Form.AiTriage, form.Form.AiAutoReply));
         await biz.Log.LogAsync("Ticket über Formular", nameof(Ticket), ticket.Id, ticket.Number);
         return ticket;
@@ -549,8 +551,8 @@ public static class PortalLogic
         }
 
         ticket.LastActivityDate = biz.Now;
+        MailQueue.Add(biz.Db, MailKind.CustomerWrote, ticket.Id);
         await biz.Db.SaveChangesAsync();
-        biz.Service<MailQueue>().CustomerWrote(ticket.Id);
     }
 
     /// <summary>The customer says the problem is solved.</summary>

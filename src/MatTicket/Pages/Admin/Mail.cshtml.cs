@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace MatTicket.Pages.Admin;
 
 /// <summary>The mail server for the mails of the tickets (received, answered, new for the department). The password is stored encrypted.</summary>
-public sealed class MailModel(Biz biz, MailQueue queue) : PageModelBase
+public sealed class MailModel(Biz biz, SmtpTransport transport) : PageModelBase
 {
     public sealed class InputModel
     {
@@ -57,12 +57,12 @@ public sealed class MailModel(Biz biz, MailQueue queue) : PageModelBase
         await SettingLogic.SaveAsync(biz, SettingStore.Mail, new MailSettings
         {
             Enabled = Input.Enabled,
-            Host = Input.Host.Trim(),
+            Host = (Input.Host ?? "").Trim(),
             Port = Math.Clamp(Input.Port, 1, 65535),
             Security = Input.Security is "ssl" or "none" ? Input.Security : "starttls",
             UserName = (Input.UserName ?? "").Trim(),
             PasswordProtected = SettingLogic.KeepOrProtect(biz, Input.Password, current.PasswordProtected),
-            FromAddress = Input.FromAddress.Trim(),
+            FromAddress = (Input.FromAddress ?? "").Trim(),
             FromName = string.IsNullOrWhiteSpace(Input.FromName) ? "MatTicket" : Input.FromName.Trim(),
             NotifyAgents = Input.NotifyAgents,
         }, "Mail-Einstellungen geändert");
@@ -79,7 +79,7 @@ public sealed class MailModel(Biz biz, MailQueue queue) : PageModelBase
             return RedirectToPage();
         }
 
-        var error = await queue.TestAsync(TestTo!);
+        var error = await transport.TestAsync(SettingLogic.Get<MailSettings>(biz, SettingStore.Mail), TestTo!.Trim());
         if (error is null)
         {
             Flash($"Die Testnachricht an {TestTo} ist verschickt.");

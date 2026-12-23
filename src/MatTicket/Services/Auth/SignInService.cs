@@ -26,7 +26,7 @@ public sealed record SignInResult(SignInOutcome Outcome, User? User = null, Date
 /// <b>Nothing but the sign-in pages decides that the second step happened</b> (<see cref="StartSessionAsync"/> does not check it):
 /// every new way to open a session has to go through <see cref="NeedsSecondFactor"/>.
 /// </summary>
-public sealed class SignInService(MtDbContext db, ConfigStore config, TimeProvider clock, SessionCache cache)
+public sealed class SignInService(MtDbContext db, ConfigStore config, TimeProvider clock, SessionCache cache, ActivityLogger log)
 {
     public const string CookieScheme = "mt";
 
@@ -52,18 +52,21 @@ public sealed class SignInService(MtDbContext db, ConfigStore config, TimeProvid
             return new SignInResult(SignInOutcome.Invalid);
         }
 
-        var now = clock.GetUtcNow().UtcDateTime;
-        if (user.LockoutEndDate > now)
+        // The attempt is counted before the password is looked at, so many guesses at the same moment are still counted one by one.
+        if (!await TakeAttemptAsync(user, ct))
         {
+            PasswordHasher.Verify(password ?? string.Empty, DummyHash);
             return new SignInResult(SignInOutcome.LockedOut, user, user.LockoutEndDate);
         }
 
-        if (!PasswordHasher.Verify(password ?? string.Empty, user.PasswordHash))
+        // An account without a password (Microsoft only) takes as long to refuse as a wrong password.
+        var known = !string.IsNullOrEmpty(user.PasswordHash);
+        if (!PasswordHasher.Verify(password ?? string.Empty, known ? user.PasswordHash : DummyHash) || !known)
         {
-            await RegisterFailureAsync(user, ct);
             return new SignInResult(SignInOutcome.Invalid);
         }
 
+        await GiveBackAttemptAsync(user, ct);
         if (!user.IsActive)
         {
             return new SignInResult(SignInOutcome.Inactive, user);
@@ -80,17 +83,35 @@ public sealed class SignInService(MtDbContext db, ConfigStore config, TimeProvid
 
     public static bool NeedsSecondFactor(User user) => user.Totp is { IsConfirmed: true };
 
-    /// <summary>Counts a wrong password, code or second factor; after five in a row the account is locked for 15 minutes.</summary>
-    public async Task RegisterFailureAsync(User user, CancellationToken ct = default)
+    /// <summary>
+    /// Takes one of the attempts for a password or a code; false when the account is locked. The fifth in a row locks it for 15 minutes, unless
+    /// it was right (<see cref="GiveBackAttemptAsync"/>). The database counts, so requests that run at the same time cannot overtake each other.
+    /// </summary>
+    public async Task<bool> TakeAttemptAsync(User user, CancellationToken ct = default)
     {
-        user.FailedLogins++;
-        if (user.FailedLogins >= config.Current.Security.MaxFailedLogins)
+        var now = clock.GetUtcNow().UtcDateTime;
+        var until = now + LockoutTime;
+        var max = config.Current.Security.MaxFailedLogins;
+        var taken = await db.User.Where(u => u.Id == user.Id && (u.LockoutEndDate == null || u.LockoutEndDate <= now)).ExecuteUpdateAsync(s => s
+            .SetProperty(u => u.LockoutEndDate, u => u.FailedLogins + 1 >= max ? until : (DateTime?)null)
+            .SetProperty(u => u.FailedLogins, u => u.FailedLogins + 1 >= max ? 0 : u.FailedLogins + 1), ct);
+        await db.Entry(user).ReloadAsync(ct);
+        if (taken > 0 && user.LockoutEndDate == until)
         {
-            user.LockoutEndDate = clock.GetUtcNow().UtcDateTime + LockoutTime;
-            user.FailedLogins = 0;
+            await log.LogAsync("Konto gesperrt", nameof(User), user.Id, $"{user.Email}: zu viele Fehlversuche");
         }
 
-        await db.SaveChangesAsync(ct);
+        return taken > 0;
+    }
+
+    /// <summary>The password or code was right: the attempt does not count, and a lock it caused is lifted.</summary>
+    public async Task GiveBackAttemptAsync(User user, CancellationToken ct = default)
+    {
+        var max = config.Current.Security.MaxFailedLogins;
+        await db.User.Where(u => u.Id == user.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(u => u.FailedLogins, u => u.LockoutEndDate != null ? max - 1 : u.FailedLogins > 0 ? u.FailedLogins - 1 : 0)
+            .SetProperty(u => u.LockoutEndDate, (DateTime?)null), ct);
+        await db.Entry(user).ReloadAsync(ct);
     }
 
     public bool IsLockedOut(User user) => user.LockoutEndDate > clock.GetUtcNow().UtcDateTime;

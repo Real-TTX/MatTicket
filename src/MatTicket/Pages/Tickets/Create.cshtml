@@ -2,6 +2,7 @@
 @model MatTicket.Pages.Tickets.CreateModel
 @{
     var priorities = Controls.Options.Of<TicketPriority>(Labels.Of);
+    priorities.Insert(0, new("Aus der Kategorie", "", Model.Input.Priority is null));
 }
 
 <form class="mat-form" method="post" novalidate>
@@ -23,7 +24,7 @@
     </mt-card>
     <mt-card title="Kunde" icon="user" sub="Ein Kontakt aus dem CRM füllt Name, E-Mail und Telefon.">
         <div class="mat-form__grid">
-            <mt-picker for="Input.ContactId" label="Kontakt" items="Model.Contacts" placeholder="Kein Kontakt" full="true" />
+            <mt-picker for="Input.ContactId" label="Kontakt" items="Model.Contacts" source-url="/api/crm/contacts" placeholder="Kein Kontakt" full="true" />
             <mt-input for="Input.RequesterName" label="Name" />
             <mt-input for="Input.RequesterEmail" label="E-Mail-Adresse" type="email" inputmode="email" hint="Der Kunde bekommt Antworten per E-Mail." />
             <mt-input for="Input.RequesterPhone" label="Telefon" type="tel" />

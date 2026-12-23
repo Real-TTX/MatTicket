@@ -46,7 +46,8 @@ public sealed class TwoFactorService(MtDbContext db, SecretProtector secrets, Ti
     public async Task<TwoFactorEnrollment?> PendingAsync(User user, CancellationToken ct = default)
     {
         var totp = await db.UserTotp.FirstOrDefaultAsync(t => t.UserId == user.Id && !t.IsConfirmed, ct);
-        return totp is null ? null : Describe(user, secrets.Unprotect(totp.Secret));
+        // Without the key ring the secret cannot be read any more: the set-up starts again.
+        return totp is null || secrets.Unprotect(totp.Secret) is not { Length: > 0 } secret ? null : Describe(user, secret);
     }
 
     /// <summary>Confirms the enrolment with the first code. Returns the recovery codes (plain, once) or null when the code was wrong.</summary>
@@ -81,16 +82,21 @@ public sealed class TwoFactorService(MtDbContext db, SecretProtector secrets, Ti
             return true;
         }
 
-        if (signIn.IsLockedOut(user))
+        if (!await signIn.TakeAttemptAsync(user, ct))
         {
             return false;
         }
 
+        // A code works once, also when it is sent twice at the same moment: only the request that changes the row gets in.
         var step = Totp.Verify(secrets.Unprotect(totp.Secret), input, clock.GetUtcNow(), totp.LastUsedStep);
-        if (step is not null)
+        if (step is { } used)
         {
-            totp.LastUsedStep = step.Value;
-            await db.SaveChangesAsync(ct);
+            if (await db.UserTotp.Where(t => t.Id == totp.Id && t.LastUsedStep < used).ExecuteUpdateAsync(s => s.SetProperty(t => t.LastUsedStep, used), ct) == 0)
+            {
+                return false;
+            }
+
+            await signIn.GiveBackAttemptAsync(user, ct);
             return true;
         }
 
@@ -98,12 +104,16 @@ public sealed class TwoFactorService(MtDbContext db, SecretProtector secrets, Ti
         var recovery = totp.RecoveryCodes.FirstOrDefault(r => r.UsedDate is null && r.CodeHash == hash);
         if (recovery is not null)
         {
-            recovery.UsedDate = clock.GetUtcNow().UtcDateTime;
-            await db.SaveChangesAsync(ct);
+            DateTime? now = clock.GetUtcNow().UtcDateTime;
+            if (await db.UserRecoveryCode.Where(r => r.Id == recovery.Id && r.UsedDate == null).ExecuteUpdateAsync(s => s.SetProperty(r => r.UsedDate, now), ct) == 0)
+            {
+                return false;
+            }
+
+            await signIn.GiveBackAttemptAsync(user, ct);
             return true;
         }
 
-        await signIn.RegisterFailureAsync(user, ct);
         return false;
     }
 

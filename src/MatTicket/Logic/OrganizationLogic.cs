@@ -31,7 +31,7 @@ public static class OrganizationLogic
     public static async Task<List<Choice>> AgentChoicesAsync(Biz biz)
     {
         biz.RequireAgent();
-        return await biz.Db.User.AsNoTracking().Where(u => u.IsActive).OrderBy(u => u.DisplayName)
+        return await biz.Db.User.AsNoTracking().Where(u => u.IsActive && (u.Role == UserRole.Admin || u.Role == UserRole.Agent)).OrderBy(u => u.DisplayName)
             .Select(u => new Choice(u.Id, u.DisplayName, u.Email, null)).ToListAsync();
     }
 
@@ -135,6 +135,7 @@ public static class OrganizationLogic
         var team = id is { } existing
             ? await biz.Db.Team.Include(t => t.Members).FirstOrDefaultAsync(t => t.Id == existing) ?? throw new BizException("Das Team gibt es nicht mehr.")
             : new Team();
+        var movedFrom = id is not null && team.DepartmentId != departmentId ? team.DepartmentId : (long?)null;
         team.DepartmentId = departmentId;
         team.Name = name;
         team.Description = Clean(description);
@@ -143,7 +144,7 @@ public static class OrganizationLogic
             biz.Db.Team.Add(team);
         }
 
-        var valid = await biz.Db.User.Where(u => memberIds.Contains(u.Id)).Select(u => u.Id).ToListAsync();
+        var valid = await biz.Db.User.Where(u => memberIds.Contains(u.Id) && (u.Role == UserRole.Admin || u.Role == UserRole.Agent)).Select(u => u.Id).ToListAsync();
         foreach (var gone in team.Members.Where(m => !valid.Contains(m.UserId)).ToList())
         {
             biz.Db.TeamMember.Remove(gone);
@@ -162,7 +163,17 @@ public static class OrganizationLogic
             }
         }
 
+        await using var transaction = await biz.Db.Database.BeginTransactionAsync();
         await biz.Db.SaveChangesAsync();
+        if (movedFrom is not null)
+        {
+            // Department and team are one place: what belongs to the team goes along.
+            await biz.Db.Ticket.IgnoreQueryFilters().Where(t => t.TeamId == team.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.DepartmentId, departmentId));
+            await biz.Db.Category.IgnoreQueryFilters().Where(c => c.TeamId == team.Id).ExecuteUpdateAsync(s => s.SetProperty(c => c.DepartmentId, departmentId));
+            await biz.Db.TicketForm.IgnoreQueryFilters().Where(f => f.TeamId == team.Id).ExecuteUpdateAsync(s => s.SetProperty(f => f.DepartmentId, departmentId));
+        }
+
+        await transaction.CommitAsync();
         await biz.Log.LogAsync(id is null ? "Team angelegt" : "Team geändert", nameof(Team), team.Id, $"{name} ({valid.Count} Mitglieder)");
         return team;
     }

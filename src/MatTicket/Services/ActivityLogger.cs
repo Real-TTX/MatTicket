@@ -9,7 +9,8 @@ namespace MatTicket.Services;
 /// </summary>
 public sealed class ActivityLogger(IServiceScopeFactory scopes, ICurrentUser user, TimeProvider clock, ILogger<ActivityLogger> logger)
 {
-    public async Task LogAsync(string action, string? entityType = null, long? entityId = null, string? summary = null)
+    /// <summary><paramref name="actor"/> is for the moment of a sign-in: the request itself does not know the person yet.</summary>
+    public async Task LogAsync(string action, string? entityType = null, long? entityId = null, string? summary = null, User? actor = null)
     {
         try
         {
@@ -18,8 +19,8 @@ public sealed class ActivityLogger(IServiceScopeFactory scopes, ICurrentUser use
             db.ActivityLog.Add(new ActivityLog
             {
                 OccurredDate = clock.GetUtcNow().UtcDateTime,
-                UserId = user.UserId,
-                UserName = user.Name,
+                UserId = actor?.Id ?? user.UserId,
+                UserName = actor?.DisplayName ?? user.Name,
                 Action = action,
                 EntityType = entityType,
                 EntityId = entityId,

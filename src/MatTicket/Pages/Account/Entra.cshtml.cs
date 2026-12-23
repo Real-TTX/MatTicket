@@ -17,7 +17,7 @@ public sealed class EntraModel(SettingStore settings, ILogger<EntraModel> logger
     {
         if (!EntraLogic.IsUsable(settings))
         {
-            return RedirectToPage("/Account/Login", new { entra = "Die Anmeldung mit Microsoft ist nicht eingerichtet." });
+            return RedirectToPage("/Account/Login", new { entra = "setup" });
         }
 
         var back = SafeReturn(returnUrl);
@@ -31,8 +31,8 @@ public sealed class EntraModel(SettingStore settings, ILogger<EntraModel> logger
             logger.LogWarning(ex, "The sign-in with Microsoft could not start.");
             HttpContext.Response.Clear();
             var reason = ex.Message.Contains("IDX20803", StringComparison.Ordinal) || ex is HttpRequestException or TaskCanceledException
-                ? "Microsoft kennt diesen Tenant nicht oder ist gerade nicht erreichbar (die Anmeldedaten von Microsoft konnten nicht geladen werden). Bitte die Tenant-ID prüfen."
-                : "Die Anmeldung mit Microsoft konnte nicht starten: " + ex.Message;
+                ? "unreachable"
+                : "failed";
             return RedirectToPage("/Account/Login", new { entra = reason });
         }
     }

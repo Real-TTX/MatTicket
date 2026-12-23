@@ -1,8 +1,7 @@
 using System.Net;
-using System.Threading.Channels;
 using MailKit.Net.Smtp;
 using MailKit.Security;
-using MatTicket.Configuration;
+using MatTicket.Core.Forms;
 using MatTicket.Core.Text;
 using MatTicket.Data;
 using MatTicket.Data.Entities;
@@ -12,203 +11,27 @@ using MimeKit;
 
 namespace MatTicket.Services.Mail;
 
-/// <summary>Something that should become a mail. The mail itself is written later from the database, so a job never carries content.</summary>
-public abstract record MailJob
-{
-    public sealed record Created(long TicketId, bool ToCustomer) : MailJob;
-
-    public sealed record Replied(long TicketId, long MessageId) : MailJob;
-
-    public sealed record Moved(long TicketId) : MailJob;
-
-    public sealed record CustomerWrote(long TicketId) : MailJob;
-
-    public sealed record Test(string To, TaskCompletionSource<string?> Done) : MailJob;
-}
-
 /// <summary>
-/// The mails of the tickets go through a queue: a page never waits for a mail server, and a mail server that is down never breaks a page.
-/// Without mail settings the jobs are dropped quietly.
+/// The mails of the tickets wait in the table <see cref="OutgoingMail"/>: a page never waits for a mail server, and a mail server that is down
+/// (or a restart) never loses a mail. <see cref="Add"/> only puts the row into the context; it is saved together with what the mail is about.
 /// </summary>
-public sealed class MailQueue
+public static class MailQueue
 {
-    private readonly Channel<MailJob> _channel = Channel.CreateBounded<MailJob>(new BoundedChannelOptions(500) { FullMode = BoundedChannelFullMode.DropOldest });
-
-    public ChannelReader<MailJob> Reader => _channel.Reader;
-
-    public void TicketCreated(long ticketId, bool toCustomer) => _channel.Writer.TryWrite(new MailJob.Created(ticketId, toCustomer));
-
-    public void Replied(long ticketId, long messageId) => _channel.Writer.TryWrite(new MailJob.Replied(ticketId, messageId));
-
-    public void TicketMoved(long ticketId) => _channel.Writer.TryWrite(new MailJob.Moved(ticketId));
-
-    public void CustomerWrote(long ticketId) => _channel.Writer.TryWrite(new MailJob.CustomerWrote(ticketId));
-
-    /// <summary>Sends a test mail and says what went wrong (null: sent).</summary>
-    public async Task<string?> TestAsync(string to)
-    {
-        var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await _channel.Writer.WriteAsync(new MailJob.Test(to, done));
-        var finished = await Task.WhenAny(done.Task, Task.Delay(TimeSpan.FromSeconds(45)));
-        return finished == done.Task ? done.Task.Result : "Der Mailserver hat nicht rechtzeitig geantwortet.";
-    }
+    public static void Add(MtDbContext db, MailKind kind, long ticketId, TicketMessage? message = null)
+        => db.OutgoingMail.Add(new OutgoingMail { Kind = kind, TicketId = ticketId, TicketMessage = message });
 }
 
-/// <summary>Writes and sends the mails of <see cref="MailQueue"/>.</summary>
-public sealed class MailSender(MailQueue queue, IServiceScopeFactory scopes, SettingStore settings, ConfigStore config, ILogger<MailSender> logger) : BackgroundService
+/// <summary>Hands one mail to the mail server of the settings.</summary>
+public sealed class SmtpTransport(Configuration.SecretProtector secrets)
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        await foreach (var job in queue.Reader.ReadAllAsync(stoppingToken))
-        {
-            try
-            {
-                await HandleAsync(job, stoppingToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger.LogWarning(ex, "A mail of {Job} could not be sent.", job.GetType().Name);
-                if (job is MailJob.Test test)
-                {
-                    test.Done.TrySetResult(ex.Message);
-                }
-            }
-        }
-    }
-
-    private async Task HandleAsync(MailJob job, CancellationToken ct)
-    {
-        var mail = settings.Get<MailSettings>(SettingStore.Mail);
-        if (job is MailJob.Test test)
-        {
-            if (!mail.IsUsable)
-            {
-                test.Done.TrySetResult("Die Mail-Einstellungen sind nicht vollständig oder ausgeschaltet.");
-                return;
-            }
-
-            await SendAsync(mail, [test.To], "MatTicket: Testnachricht", "<p>Diese Nachricht kommt von MatTicket. Der Versand funktioniert.</p>", null, ct);
-            test.Done.TrySetResult(null);
-            return;
-        }
-
-        if (!mail.IsUsable)
-        {
-            return;
-        }
-
-        using var scope = scopes.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<MtDbContext>();
-        var site = settings.Get<SiteSettings>(SettingStore.Site);
-        var ticketId = job switch
-        {
-            MailJob.Created c => c.TicketId,
-            MailJob.Replied r => r.TicketId,
-            MailJob.Moved m => m.TicketId,
-            MailJob.CustomerWrote w => w.TicketId,
-            _ => 0,
-        };
-        var ticket = await db.Ticket.AsNoTracking().Include(t => t.Department).FirstOrDefaultAsync(t => t.Id == ticketId, ct);
-        if (ticket is null)
-        {
-            return;
-        }
-
-        var link = Absolute($"/t/{ticket.Token:N}");
-        var subject = $"[{ticket.Number}] {ticket.Subject}";
-        var replyTo = ticket.Department?.Email;
-        switch (job)
-        {
-            case MailJob.Created c:
-                if (c.ToCustomer && FormEngineEmail(ticket.RequesterEmail))
-                {
-                    await SendAsync(mail, [ticket.RequesterEmail], subject,
-                        $"<p>Guten Tag {Enc(ticket.RequesterName)},</p><p>wir haben Ihre Anfrage erhalten und kümmern uns darum. Ihre Ticketnummer ist <strong>{Enc(ticket.Number)}</strong>.</p>" +
-                        $"<p>Den Stand sehen und antworten können Sie hier:<br><a href=\"{Enc(link)}\">{Enc(link)}</a></p><p>Ihr {Enc(site.ServiceName)}</p>", replyTo, ct);
-                }
-
-                if (mail.NotifyAgents)
-                {
-                    await NotifyAgentsAsync(db, mail, ticket, $"Neues Ticket {ticket.Number}: {ticket.Subject}", ct);
-                }
-
-                break;
-
-            case MailJob.Replied r when FormEngineEmail(ticket.RequesterEmail):
-                var message = await db.TicketMessage.AsNoTracking().FirstOrDefaultAsync(m => m.Id == r.MessageId, ct);
-                if (message is null || !message.IsPublic)
-                {
-                    return;
-                }
-
-                var signature = message.AuthorUserId is { } author
-                    ? await db.User.AsNoTracking().Where(u => u.Id == author).Select(u => u.Signature ?? u.DisplayName).FirstOrDefaultAsync(ct)
-                    : null;
-                await SendAsync(mail, [ticket.RequesterEmail], "Re: " + subject,
-                    message.Body + (signature is null ? "" : HtmlSafe.FromText(signature)) +
-                    $"<hr><p>Antworten Sie direkt auf der Seite Ihres Tickets:<br><a href=\"{Enc(link)}\">{Enc(link)}</a></p>", replyTo, ct);
-                break;
-
-            case MailJob.Moved:
-                if (mail.NotifyAgents)
-                {
-                    await NotifyAgentsAsync(db, mail, ticket, $"Ticket {ticket.Number} ist jetzt bei euch: {ticket.Subject}", ct);
-                }
-
-                break;
-
-            case MailJob.CustomerWrote:
-                var to = ticket.AssigneeUserId is { } assignee
-                    ? await db.User.AsNoTracking().Where(u => u.Id == assignee && u.IsActive).Select(u => u.Email).ToListAsync(ct)
-                    : [];
-                if (to.Count > 0)
-                {
-                    await SendAsync(mail, to, $"Antwort des Kunden zu {ticket.Number}", $"<p>{Enc(ticket.RequesterName)} hat auf das Ticket <strong>{Enc(ticket.Subject)}</strong> geantwortet.</p><p><a href=\"{Enc(Absolute($"/Tickets/Details?id={ticket.Id}"))}\">Ticket öffnen</a></p>", null, ct);
-                }
-
-                break;
-        }
-    }
-
-    private async Task NotifyAgentsAsync(MtDbContext db, MailSettings mail, Ticket ticket, string subject, CancellationToken ct)
-    {
-        var to = new List<string>();
-        if (ticket.TeamId is { } team)
-        {
-            to.AddRange(await db.TeamMember.AsNoTracking().Where(m => m.TeamId == team && m.User!.IsActive).Select(m => m.User!.Email).ToListAsync(ct));
-        }
-        else if (ticket.DepartmentId is { } department)
-        {
-            to.AddRange(await db.TeamMember.AsNoTracking().Where(m => m.Team!.DepartmentId == department && m.User!.IsActive).Select(m => m.User!.Email).ToListAsync(ct));
-            if (ticket.Department?.Email is { Length: > 0 } departmentMail)
-            {
-                to.Add(departmentMail);
-            }
-        }
-
-        to = [.. to.Distinct(StringComparer.OrdinalIgnoreCase)];
-        if (to.Count == 0)
-        {
-            return;
-        }
-
-        await SendAsync(mail, to, subject,
-            $"<p><strong>{Enc(ticket.Subject)}</strong></p><p>von {Enc(ticket.RequesterName)} {Enc(ticket.RequesterEmail)}</p>" +
-            $"<p><a href=\"{Enc(Absolute($"/Tickets/Details?id={ticket.Id}"))}\">Ticket öffnen</a></p>", null, ct);
-    }
-
-    private async Task SendAsync(MailSettings mail, IReadOnlyList<string> to, string subject, string html, string? replyTo, CancellationToken ct)
+    public async Task SendAsync(MailSettings mail, string to, string subject, string html, string? replyTo, CancellationToken ct)
     {
         var message = new MimeMessage();
         message.From.Add(new MailboxAddress(mail.FromName, mail.FromAddress));
-        foreach (var address in to)
+        message.To.Add(MailboxAddress.Parse(to));
+        if (!string.IsNullOrWhiteSpace(replyTo) && MailboxAddress.TryParse(replyTo, out var answerTo))
         {
-            message.To.Add(MailboxAddress.Parse(address));
-        }
-
-        if (!string.IsNullOrWhiteSpace(replyTo))
-        {
-            message.ReplyTo.Add(MailboxAddress.Parse(replyTo));
+            message.ReplyTo.Add(answerTo);
         }
 
         message.Subject = subject;
@@ -224,18 +47,226 @@ public sealed class MailSender(MailQueue queue, IServiceScopeFactory scopes, Set
         await client.ConnectAsync(mail.Host, mail.Port, security, ct);
         if (!string.IsNullOrEmpty(mail.UserName))
         {
-            using var scope = scopes.CreateScope();
-            var password = scope.ServiceProvider.GetRequiredService<SecretProtector>().Unprotect(mail.PasswordProtected);
-            await client.AuthenticateAsync(mail.UserName, password, ct);
+            await client.AuthenticateAsync(mail.UserName, secrets.Unprotect(mail.PasswordProtected), ct);
         }
 
         await client.SendAsync(message, ct);
-        await client.DisconnectAsync(true, ct);
+        try
+        {
+            await client.DisconnectAsync(true, ct);
+        }
+        catch (Exception ex) when (ex is IOException or SmtpProtocolException)
+        {
+            // The mail is accepted already; a server that hangs up without a goodbye must not cause it to be sent again.
+        }
     }
 
-    private string Absolute(string path) => PublicUrl.Base(config) + path;
+    /// <summary>Sends a test mail and says what went wrong (null: sent).</summary>
+    public async Task<string?> TestAsync(MailSettings mail, string to)
+    {
+        if (!mail.IsUsable)
+        {
+            return "Die Mail-Einstellungen sind nicht vollständig oder ausgeschaltet.";
+        }
 
-    private static bool FormEngineEmail(string? address) => Core.Forms.FormEngine.IsEmail(address);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        try
+        {
+            await SendAsync(mail, to, "MatTicket: Testnachricht", "<p>Diese Nachricht kommt von MatTicket. Der Versand funktioniert.</p>", null, timeout.Token);
+            return null;
+        }
+        catch (OperationCanceledException)
+        {
+            return "Der Mailserver hat nicht rechtzeitig geantwortet.";
+        }
+        catch (Exception ex)
+        {
+            return ex.Message;
+        }
+    }
+}
+
+/// <summary>Sends what waits in <see cref="OutgoingMail"/>, tries again with growing delays and says so on the ticket when a customer cannot be reached.</summary>
+public sealed class MailSender(IServiceScopeFactory scopes, SettingStore settings, SmtpTransport transport, TimeProvider clock, ILogger<MailSender> logger) : BackgroundService
+{
+    private static readonly TimeSpan[] Delays =
+    [
+        TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15), TimeSpan.FromHours(1), TimeSpan.FromHours(4), TimeSpan.FromHours(12), TimeSpan.FromHours(24),
+    ];
+
+    private sealed record Letter(string Subject, string Html, string? ReplyTo);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            try
+            {
+                while (await StepAsync(stoppingToken))
+                {
+                }
+            }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(ex, "The mail queue could not be read.");
+            }
+        }
+    }
+
+    /// <summary>One mail; false when nothing is due.</summary>
+    internal async Task<bool> StepAsync(CancellationToken ct)
+    {
+        using var scope = scopes.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MtDbContext>();
+        var now = clock.GetUtcNow().UtcDateTime;
+        var row = await db.OutgoingMail.Where(m => m.NextAttemptDate <= now).OrderBy(m => m.NextAttemptDate).ThenBy(m => m.Id).FirstOrDefaultAsync(ct);
+        if (row is null)
+        {
+            return false;
+        }
+
+        var mail = settings.Get<MailSettings>(SettingStore.Mail);
+        var ticket = await db.Ticket.AsNoTracking().Include(t => t.Department).FirstOrDefaultAsync(t => t.Id == row.TicketId, ct);
+        if (!mail.IsUsable || ticket is null)
+        {
+            // Without mail settings nothing is sent, also not later: nobody wants last month's answers when the mail is switched on.
+            db.OutgoingMail.Remove(row);
+            await db.SaveChangesAsync(ct);
+            return true;
+        }
+
+        // The links need an address that a person of the team really uses, never one that a stranger's request brought along.
+        if (PublicUrl.ForMail(scope.ServiceProvider.GetRequiredService<Configuration.ConfigStore>(), settings) is not { } root)
+        {
+            return false;
+        }
+
+        if (row.Recipient is null)
+        {
+            // Everybody gets their own mail: one address that is refused does not keep it from the others.
+            foreach (var address in (await RecipientsAsync(db, mail, ticket, row.Kind, ct)).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                db.OutgoingMail.Add(new OutgoingMail { Kind = row.Kind, TicketId = row.TicketId, TicketMessageId = row.TicketMessageId, Recipient = address, NextAttemptDate = now });
+            }
+
+            db.OutgoingMail.Remove(row);
+            await db.SaveChangesAsync(ct);
+            return true;
+        }
+
+        var letter = await WriteAsync(db, row, ticket, root, ct);
+        if (letter is null)
+        {
+            db.OutgoingMail.Remove(row);
+            await db.SaveChangesAsync(ct);
+            return true;
+        }
+
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(90));
+            await transport.SendAsync(mail, row.Recipient, letter.Subject, letter.Html, letter.ReplyTo, timeout.Token);
+            db.OutgoingMail.Remove(row);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning("A mail of the ticket {Ticket} could not be sent (attempt {Attempt}): {Error}", ticket.Number, row.Attempts + 1, ex.Message);
+            var refused = ex is SmtpCommandException { ErrorCode: SmtpErrorCode.RecipientNotAccepted } command && (int)command.StatusCode >= 500;
+            row.LastError = TicketLogic.Limit(ex.Message, 500);
+            if (refused || row.Attempts >= Delays.Length)
+            {
+                db.OutgoingMail.Remove(row);
+                if (row.Kind is MailKind.Received or MailKind.Reply)
+                {
+                    db.TicketMessage.Add(new TicketMessage
+                    {
+                        TicketId = ticket.Id, Kind = MessageKind.System, AuthorName = "System",
+                        Body = HtmlSafe.FromText($"Die E-Mail an {row.Recipient} konnte nicht zugestellt werden: {row.LastError}"),
+                    });
+                }
+            }
+            else
+            {
+                row.NextAttemptDate = now + Delays[row.Attempts];
+                row.Attempts++;
+            }
+        }
+
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    private static async Task<List<string>> RecipientsAsync(MtDbContext db, MailSettings mail, Ticket ticket, MailKind kind, CancellationToken ct)
+    {
+        if (kind is MailKind.Received or MailKind.Reply)
+        {
+            return FormEngine.IsEmail(ticket.RequesterEmail) ? [ticket.RequesterEmail] : [];
+        }
+
+        // Only people of the service, and only addresses mail can go to (a Microsoft account without one has a placeholder).
+        var staff = db.User.AsNoTracking().Where(u => u.IsActive && (u.Role == UserRole.Admin || u.Role == UserRole.Agent));
+        var to = new List<string>();
+        if (kind == MailKind.CustomerWrote && ticket.AssigneeUserId is { } assignee)
+        {
+            to.AddRange(await staff.Where(u => u.Id == assignee).Select(u => u.Email).ToListAsync(ct));
+        }
+
+        if (to.Count == 0 && mail.NotifyAgents)
+        {
+            if (ticket.TeamId is { } team)
+            {
+                to.AddRange(await staff.Where(u => u.Teams.Any(m => m.TeamId == team)).Select(u => u.Email).ToListAsync(ct));
+            }
+            else if (ticket.DepartmentId is { } department)
+            {
+                to.AddRange(await staff.Where(u => u.Teams.Any(m => m.Team!.DepartmentId == department)).Select(u => u.Email).ToListAsync(ct));
+                if (ticket.Department?.Email is { Length: > 0 } departmentMail)
+                {
+                    to.Add(departmentMail);
+                }
+            }
+        }
+
+        return [.. to.Where(FormEngine.IsEmail)];
+    }
+
+    private async Task<Letter?> WriteAsync(MtDbContext db, OutgoingMail row, Ticket ticket, string root, CancellationToken ct)
+    {
+        var site = settings.Get<SiteSettings>(SettingStore.Site);
+        var page = $"{root}/t/{ticket.Token:N}";
+        var inside = $"<p><a href=\"{Enc($"{root}/Tickets/Details?id={ticket.Id}")}\">Ticket öffnen</a></p>";
+        var subject = $"[{ticket.Number}] {ticket.Subject}";
+        switch (row.Kind)
+        {
+            case MailKind.Received:
+                return new Letter(subject,
+                    $"<p>Guten Tag{(ticket.RequesterName.Length > 0 ? " " + Enc(ticket.RequesterName) : "")},</p><p>wir haben Ihre Anfrage erhalten und kümmern uns darum. Ihre Ticketnummer ist <strong>{Enc(ticket.Number)}</strong>.</p>" +
+                    $"<p>Den Stand sehen und antworten können Sie hier:<br><a href=\"{Enc(page)}\">{Enc(page)}</a></p><p>Ihr {Enc(site.ServiceName)}</p>", ticket.Department?.Email);
+
+            case MailKind.Reply:
+                var message = await db.TicketMessage.AsNoTracking().FirstOrDefaultAsync(m => m.Id == row.TicketMessageId, ct);
+                if (message is null || !message.IsPublic)
+                {
+                    return null;
+                }
+
+                var signature = message.AuthorUserId is { } author
+                    ? await db.User.IgnoreQueryFilters().AsNoTracking().Where(u => u.Id == author).Select(u => u.Signature ?? u.DisplayName).FirstOrDefaultAsync(ct)
+                    : null;
+                return new Letter("Re: " + subject,
+                    message.Body + (signature is null ? "" : HtmlSafe.FromText(signature)) +
+                    $"<hr><p>Antworten Sie direkt auf der Seite Ihres Tickets:<br><a href=\"{Enc(page)}\">{Enc(page)}</a></p>", ticket.Department?.Email);
+
+            case MailKind.CustomerWrote:
+                return new Letter($"Antwort des Kunden zu {ticket.Number}", $"<p>{Enc(ticket.RequesterName.Length > 0 ? ticket.RequesterName : "Der Kunde")} hat auf das Ticket <strong>{Enc(ticket.Subject)}</strong> geantwortet.</p>{inside}", null);
+
+            default:
+                return new Letter(row.Kind == MailKind.TeamNew ? $"Neues Ticket {ticket.Number}: {ticket.Subject}" : $"Ticket {ticket.Number} ist jetzt bei euch: {ticket.Subject}",
+                    $"<p><strong>{Enc(ticket.Subject)}</strong></p><p>von {Enc(ticket.RequesterName)} {Enc(ticket.RequesterEmail)}</p>{inside}", null);
+        }
+    }
 
     private static string Enc(string? text) => WebUtility.HtmlEncode(text ?? "");
 }

@@ -471,10 +471,10 @@ public static class AiLogic
             AiRunId = outcome.Run.Id,
         };
         db.TicketMessage.Add(message);
+        Services.Mail.MailQueue.Add(db, MailKind.Reply, ticketId, message);
         await db.SaveChangesAsync();
         db.AiJournalEntry.Add(new AiJournalEntry { AiRunId = outcome.Run.Id, EntityType = nameof(TicketMessage), EntityId = message.Id, Field = "Created", NewValue = "1" });
         await db.SaveChangesAsync();
-        services.GetRequiredService<Services.Mail.MailQueue>().Replied(ticketId, message.Id);
     }
 
     // ================================================================================================ the assistant of a public form

@@ -51,6 +51,22 @@ public static class TicketLogic
             .FirstOrDefaultAsync(t => t.Id == id);
     }
 
+    public static async Task<bool> IsVisibleAsync(Biz biz, long id) => await (await VisibleAsync(biz)).AnyAsync(t => t.Id == id);
+
+    /// <summary>The name of a category that may be deleted (a ticket keeps it).</summary>
+    public static async Task<string?> CategoryNameAsync(Biz biz, long id)
+    {
+        biz.RequireAgent();
+        return await biz.Db.Category.IgnoreQueryFilters().AsNoTracking().Where(c => c.Id == id).Select(c => c.Name).FirstOrDefaultAsync();
+    }
+
+    /// <summary>The name of a person who may have left.</summary>
+    public static async Task<string?> UserNameAsync(Biz biz, long id)
+    {
+        biz.RequireAgent();
+        return await biz.Db.User.IgnoreQueryFilters().AsNoTracking().Where(u => u.Id == id).Select(u => u.DisplayName).FirstOrDefaultAsync();
+    }
+
     private static async Task<Ticket> TrackedAsync(Biz biz, long id)
     {
         biz.RequireAgent();
@@ -104,7 +120,9 @@ public static class TicketLogic
         var me = biz.UserId;
         var now = biz.Now;
         var open = visible.Where(t => t.Status != TicketStatus.Resolved && t.Status != TicketStatus.Closed);
-        var since = now.Date.AddDays(-13);
+        // The days of the chart are the days of the people who read it, not those of UTC.
+        var firstDay = Services.Fmt.Local(now).Date.AddDays(-13);
+        var since = Services.Fmt.UtcFromLocal(firstDay);
         var created = await visible.Where(t => t.CreateDate >= since).Select(t => t.CreateDate).ToListAsync();
         var byDepartment = await open.GroupBy(t => t.Department == null ? "Ohne Abteilung" : t.Department.Name)
             .Select(g => new { g.Key, Count = g.Count() }).OrderByDescending(g => g.Count).Take(8).ToListAsync();
@@ -116,12 +134,12 @@ public static class TicketLogic
             await visible.CountAsync(t => t.Status == TicketStatus.Waiting),
             await visible.CountAsync(t => t.ResolvedDate >= now.AddDays(-7)),
             [.. byDepartment.Select(d => (d.Key, d.Count))],
-            [.. Enumerable.Range(0, 14).Select(i => created.Count(c => c.Date == since.AddDays(i)))]);
+            [.. Enumerable.Range(0, 14).Select(i => created.Count(c => Services.Fmt.Local(c).Date == firstDay.AddDays(i)))]);
     }
 
     // ================================================================================================ creating
 
-    public sealed record NewTicket(string Subject, string Description, TicketPriority Priority, long? CategoryId, long? DepartmentId, long? TeamId, long? AssigneeUserId,
+    public sealed record NewTicket(string Subject, string Description, TicketPriority? Priority, long? CategoryId, long? DepartmentId, long? TeamId, long? AssigneeUserId,
         long? ContactId, string? RequesterName, string? RequesterEmail, string? RequesterPhone);
 
     /// <summary>A ticket an agent writes down (a call, a visit). The contact fills the requester when it is chosen.</summary>
@@ -149,20 +167,17 @@ public static class TicketLogic
         {
             Subject = Limit(input.Subject, 300),
             Description = HtmlSafe.Clean(input.Description),
-            Priority = input.Priority,
             Source = TicketSource.Agent,
-            Status = input.AssigneeUserId is null ? TicketStatus.New : TicketStatus.Open,
             RequesterName = Limit(input.RequesterName, 200),
             RequesterEmail = Limit(input.RequesterEmail, 254),
             RequesterPhone = OrganizationLogic.Clean(input.RequesterPhone),
             LastActivityDate = biz.Now,
         };
 
-        await ApplyPlacementAsync(biz.Db, ticket, input.CategoryId, input.DepartmentId, input.TeamId);
-        if (input.AssigneeUserId is { } assignee && await biz.Db.User.AnyAsync(u => u.Id == assignee && u.IsActive))
-        {
-            ticket.AssigneeUserId = assignee;
-        }
+        var category = await ApplyPlacementAsync(biz.Db, ticket, input.CategoryId, input.DepartmentId, input.TeamId);
+        ticket.Priority = input.Priority ?? category?.DefaultPriority ?? TicketPriority.Normal;
+        ticket.AssigneeUserId = await StaffAsync(biz.Db, input.AssigneeUserId);
+        ticket.Status = ticket.AssigneeUserId is null ? TicketStatus.New : TicketStatus.Open;
 
         if (input.ContactId is { } contactId && await biz.Db.Contact.AsNoTracking().FirstOrDefaultAsync(c => c.Id == contactId) is { } contact)
         {
@@ -183,15 +198,22 @@ public static class TicketLogic
 
         biz.Db.Ticket.Add(ticket);
         await biz.Db.SaveChangesAsync();
+        Services.Mail.MailQueue.Add(biz.Db, MailKind.TeamNew, ticket.Id);
         await NumberAsync(biz.Db, ticket);
         await AddSystemAsync(biz.Db, ticket.Id, $"Ticket angelegt von {biz.User.Name}.");
         await biz.Log.LogAsync("Ticket angelegt", nameof(Ticket), ticket.Id, ticket.Number);
-        biz.Service<Services.Mail.MailQueue>().TicketCreated(ticket.Id, toCustomer: false);
         return ticket;
     }
 
-    /// <summary>Category, department and team: the category fills what was not given, a team that is not in the department is dropped.</summary>
-    internal static async Task ApplyPlacementAsync(MtDbContext db, Ticket ticket, long? categoryId, long? departmentId, long? teamId)
+    /// <summary>The person when a ticket can be theirs (an active agent or administrator), else null.</summary>
+    private static async Task<long?> StaffAsync(MtDbContext db, long? userId)
+        => userId is { } id && await db.User.AnyAsync(u => u.Id == id && u.IsActive && (u.Role == UserRole.Admin || u.Role == UserRole.Agent)) ? id : null;
+
+    /// <summary>
+    /// Category, department and team: the category fills what was not given, a team that is not in the department is dropped. Returns the
+    /// category, whose priority the caller takes when nobody chose one.
+    /// </summary>
+    internal static async Task<Category?> ApplyPlacementAsync(MtDbContext db, Ticket ticket, long? categoryId, long? departmentId, long? teamId)
     {
         var category = categoryId is { } cid ? await db.Category.AsNoTracking().Include(c => c.Parent).FirstOrDefaultAsync(c => c.Id == cid) : null;
         ticket.CategoryId = category?.Id;
@@ -204,6 +226,8 @@ public static class TicketLogic
         {
             ticket.DepartmentId = await db.Team.Where(t => t.Id == team).Select(t => (long?)t.DepartmentId).FirstOrDefaultAsync();
         }
+
+        return category;
     }
 
     /// <summary>The number people quote: the year and the id ("T26-00042"), unique because the id is.</summary>
@@ -221,12 +245,63 @@ public static class TicketLogic
 
     // ================================================================================================ changing
 
-    public sealed record Properties(TicketStatus Status, TicketPriority Priority, long? CategoryId, long? DepartmentId, long? TeamId, long? AssigneeUserId, DateOnly? DueDate);
+    public sealed record Properties(TicketStatus Status, TicketPriority Priority, long? CategoryId, long? DepartmentId, long? TeamId, long? AssigneeUserId, DateOnly? DueDate)
+    {
+        /// <summary>For a hidden field of the form: what the page showed.</summary>
+        public string ToText() => JsonSerializer.Serialize(this, Json);
 
-    /// <summary>Changes what the side panel of a ticket shows; every change is written into the history in words.</summary>
-    public static async Task SavePropertiesAsync(Biz biz, long id, Properties input)
+        public static Properties? FromText(string? text)
+        {
+            try
+            {
+                return string.IsNullOrWhiteSpace(text) ? null : JsonSerializer.Deserialize<Properties>(text, Json);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+    }
+
+    public static Properties PropertiesOf(Ticket t)
+        => new(t.Status, t.Priority, t.CategoryId, t.DepartmentId, t.TeamId, t.AssigneeUserId, t.DueDate is { } due ? DateOnly.FromDateTime(Services.Fmt.Local(due)) : null);
+
+    /// <summary>
+    /// What was changed on the page, on top of what the ticket is now: a field nobody touched keeps the value somebody else gave it meanwhile,
+    /// and a field two people changed is refused. Department and team are one place.
+    /// </summary>
+    private static Properties Merge(Properties now, Properties was, Properties input)
+    {
+        T Field<T>(string name, T current, T before, T wanted)
+        {
+            var same = EqualityComparer<T>.Default;
+            return same.Equals(before, wanted) || same.Equals(current, wanted) ? current
+                : same.Equals(current, before) ? wanted
+                : throw new BizException($"{name}: Das hat inzwischen jemand anderes geändert. Schau dir den aktuellen Stand an und speichere noch einmal.");
+        }
+
+        var place = Field("Abteilung und Team", (now.DepartmentId, now.TeamId), (was.DepartmentId, was.TeamId), (input.DepartmentId, input.TeamId));
+        return new Properties(
+            Field("Status", now.Status, was.Status, input.Status),
+            Field("Priorität", now.Priority, was.Priority, input.Priority),
+            Field("Kategorie", now.CategoryId, was.CategoryId, input.CategoryId),
+            place.DepartmentId, place.TeamId,
+            Field("Bearbeitet von", now.AssigneeUserId, was.AssigneeUserId, input.AssigneeUserId),
+            Field("Fällig am", now.DueDate, was.DueDate, input.DueDate));
+    }
+
+    /// <summary>
+    /// Changes what the side panel of a ticket shows; every change is written into the history in words. <paramref name="was"/> is what the page
+    /// showed when it was opened.
+    /// </summary>
+    public static async Task SavePropertiesAsync(Biz biz, long id, Properties input, Properties? was = null)
     {
         var ticket = await TrackedAsync(biz, id);
+        if (was is not null)
+        {
+            input = Merge(PropertiesOf(ticket), was, input);
+        }
+
         var names = await NamesAsync(biz.Db);
         var changes = new List<string>();
 
@@ -249,11 +324,14 @@ public static class TicketLogic
             ticket.CategoryId = category;
         }
 
-        await MoveInternalAsync(biz, ticket, input.DepartmentId, input.TeamId, names, changes);
-
-        if (ticket.AssigneeUserId != input.AssigneeUserId)
+        var moved = await MoveInternalAsync(biz, ticket, input.DepartmentId, input.TeamId, names, changes);
+        if (moved && ticket.AssigneeUserId == input.AssigneeUserId)
         {
-            var assignee = input.AssigneeUserId is { } a && await biz.Db.User.AnyAsync(u => u.Id == a && u.IsActive) ? input.AssigneeUserId : null;
+            await ReleaseAsync(biz, ticket, names, changes);
+        }
+        else if (ticket.AssigneeUserId != input.AssigneeUserId)
+        {
+            var assignee = await StaffAsync(biz.Db, input.AssigneeUserId);
             changes.Add($"Zugewiesen: {names.User(ticket.AssigneeUserId)} → {names.User(assignee)}");
             ticket.AssigneeUserId = assignee;
             if (assignee is not null && ticket.Status == TicketStatus.New)
@@ -275,31 +353,44 @@ public static class TicketLogic
         }
 
         ticket.LastActivityDate = biz.Now;
-        await biz.Db.SaveChangesAsync();
+        if (moved)
+        {
+            Services.Mail.MailQueue.Add(biz.Db, MailKind.TeamMoved, ticket.Id);
+        }
+
         await AddSystemAsync(biz.Db, ticket.Id, $"{biz.User.Name}: " + string.Join("; ", changes) + ".");
     }
 
-    /// <summary>Pushes a ticket to another department or team (with a note for the history). The person it was assigned to keeps it only while they are in the new place.</summary>
-    public static async Task MoveAsync(Biz biz, long id, long? departmentId, long? teamId, string? note)
+    /// <summary>After a move: the person the ticket was assigned to keeps it only when they are in the new place.</summary>
+    private static async Task ReleaseAsync(Biz biz, Ticket ticket, Names names, List<string> changes)
     {
-        var ticket = await TrackedAsync(biz, id);
-        var names = await NamesAsync(biz.Db);
-        var changes = new List<string>();
-        await MoveInternalAsync(biz, ticket, departmentId, teamId, names, changes);
-        if (changes.Count == 0)
-        {
-            throw new BizException("Das Ticket ist schon dort.");
-        }
-
         if (ticket.AssigneeUserId is { } assignee
             && !await biz.Db.TeamMember.AnyAsync(m => m.UserId == assignee && (m.TeamId == ticket.TeamId || m.Team!.DepartmentId == ticket.DepartmentId)))
         {
             changes.Add($"Zuweisung an {names.User(assignee)} aufgehoben");
             ticket.AssigneeUserId = null;
         }
+    }
 
+    /// <summary>Pushes a ticket to another department or team (with a note for the history). The person it was assigned to keeps it only while they are in the new place.</summary>
+    public static async Task MoveAsync(Biz biz, long id, long? departmentId, long? teamId, string? note)
+    {
+        if (departmentId is null && teamId is null)
+        {
+            throw new BizException("Bitte wähle eine Abteilung oder ein Team.", "DepartmentId");
+        }
+
+        var ticket = await TrackedAsync(biz, id);
+        var names = await NamesAsync(biz.Db);
+        var changes = new List<string>();
+        if (!await MoveInternalAsync(biz, ticket, departmentId, teamId, names, changes))
+        {
+            throw new BizException("Das Ticket ist schon dort.");
+        }
+
+        await ReleaseAsync(biz, ticket, names, changes);
         ticket.LastActivityDate = biz.Now;
-        await biz.Db.SaveChangesAsync();
+        Services.Mail.MailQueue.Add(biz.Db, MailKind.TeamMoved, ticket.Id);
         var text = $"{biz.User.Name} hat das Ticket verschoben: " + string.Join("; ", changes) + ".";
         if (!string.IsNullOrWhiteSpace(note))
         {
@@ -308,10 +399,10 @@ public static class TicketLogic
 
         await AddSystemAsync(biz.Db, ticket.Id, text);
         await biz.Log.LogAsync("Ticket verschoben", nameof(Ticket), ticket.Id, ticket.Number);
-        biz.Service<Services.Mail.MailQueue>().TicketMoved(ticket.Id);
     }
 
-    private static async Task MoveInternalAsync(Biz biz, Ticket ticket, long? departmentId, long? teamId, Names names, List<string> changes)
+    /// <summary>True when the place changed.</summary>
+    private static async Task<bool> MoveInternalAsync(Biz biz, Ticket ticket, long? departmentId, long? teamId, Names names, List<string> changes)
     {
         if (teamId is { } tid)
         {
@@ -335,6 +426,7 @@ public static class TicketLogic
             departmentId = null;
         }
 
+        var moved = ticket.DepartmentId != departmentId || ticket.TeamId != teamId;
         if (ticket.DepartmentId != departmentId)
         {
             changes.Add($"Abteilung: {names.Department(ticket.DepartmentId)} → {names.Department(departmentId)}");
@@ -346,6 +438,8 @@ public static class TicketLogic
             changes.Add($"Team: {names.Team(ticket.TeamId)} → {names.Team(teamId)}");
             ticket.TeamId = teamId;
         }
+
+        return moved;
     }
 
     /// <summary>"Übernehmen": the agent assigns the ticket to themselves.</summary>
@@ -385,6 +479,11 @@ public static class TicketLogic
     public static async Task<TicketMessage> ReplyAsync(Biz biz, long id, string html, bool internalNote, TicketStatus? status, long? aiRunId = null)
     {
         var ticket = await TrackedAsync(biz, id);
+        if (ticket.Status == TicketStatus.Closed && !internalNote && status is null or TicketStatus.Closed)
+        {
+            throw new BizException("Das Ticket ist geschlossen: der Kunde könnte nicht mehr antworten. Stelle zuerst den Status um.", "Body");
+        }
+
         if (HtmlSafe.ContainsScript(html))
         {
             throw new BizException("Die Nachricht enthält ein Skript. Das ist nicht erlaubt.", "Body");
@@ -423,12 +522,12 @@ public static class TicketLogic
         }
 
         ticket.LastActivityDate = biz.Now;
-        await biz.Db.SaveChangesAsync();
         if (!internalNote)
         {
-            biz.Service<Services.Mail.MailQueue>().Replied(ticket.Id, message.Id);
+            Services.Mail.MailQueue.Add(biz.Db, MailKind.Reply, ticket.Id, message);
         }
 
+        await biz.Db.SaveChangesAsync();
         return message;
     }
 
@@ -482,7 +581,7 @@ public static class TicketLogic
         => new(
             await db.Department.IgnoreQueryFilters().AsNoTracking().ToDictionaryAsync(d => d.Id, d => d.Name),
             await db.Team.IgnoreQueryFilters().AsNoTracking().ToDictionaryAsync(t => t.Id, t => t.Name),
-            await db.User.IgnoreQueryFilters().AsNoTracking().ToDictionaryAsync(u => u.Id, u => u.DisplayName),
+            await db.User.IgnoreQueryFilters().AsNoTracking().Where(u => u.Role != UserRole.Requester).ToDictionaryAsync(u => u.Id, u => u.DisplayName),
             await db.Category.IgnoreQueryFilters().AsNoTracking().ToDictionaryAsync(c => c.Id, c => c.Name));
 
     internal static string Limit(string? text, int max)

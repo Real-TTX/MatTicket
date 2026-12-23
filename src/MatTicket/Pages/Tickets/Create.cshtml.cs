@@ -19,7 +19,8 @@ public sealed class CreateModel(Biz biz) : PageModelBase
         [Display(Name = "Beschreibung")]
         public string? Description { get; set; }
 
-        public TicketPriority Priority { get; set; } = TicketPriority.Normal;
+        /// <summary>Empty: the priority of the category.</summary>
+        public TicketPriority? Priority { get; set; }
 
         public string? CategoryId { get; set; }
 
@@ -68,7 +69,7 @@ public sealed class CreateModel(Biz biz) : PageModelBase
                 var ticket = await TicketLogic.CreateByAgentAsync(biz, new TicketLogic.NewTicket(Input.Subject, Core.Text.HtmlSafe.FromText(Input.Description), Input.Priority,
                     Id(Input.CategoryId), Id(Input.DepartmentId), Id(Input.TeamId), Id(Input.AssigneeUserId), Id(Input.ContactId), Input.RequesterName, Input.RequesterEmail, Input.RequesterPhone));
                 Flash($"Ticket {ticket.Number} ist angelegt.");
-                return RedirectToPage("/Tickets/Details", new { id = ticket.Id });
+                return await TicketLogic.IsVisibleAsync(biz, ticket.Id) ? RedirectToPage("/Tickets/Details", new { id = ticket.Id }) : RedirectToPage("/Tickets/Index");
             }
             catch (BizException ex)
             {
@@ -91,6 +92,6 @@ public sealed class CreateModel(Biz biz) : PageModelBase
         Departments = Controls.Options.From(await OrganizationLogic.DepartmentChoicesAsync(biz));
         Teams = Controls.Options.From(await OrganizationLogic.TeamChoicesAsync(biz));
         Agents = Controls.Options.From(await OrganizationLogic.AgentChoicesAsync(biz));
-        Contacts = Controls.Options.From(await CrmLogic.ContactChoicesAsync(biz));
+        Contacts = Controls.Options.From(await CrmLogic.ContactChoiceAsync(biz, Id(Input.ContactId)));
     }
 }

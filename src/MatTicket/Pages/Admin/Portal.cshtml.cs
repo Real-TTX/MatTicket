@@ -21,7 +21,7 @@ public sealed class PortalModel(Biz biz) : PageModelBase
 
     public async Task<IActionResult> OnPostAsync()
     {
-        foreach (var (name, url) in new[] { ("Input.PrivacyUrl", Input.PrivacyUrl), ("Input.ImprintUrl", Input.ImprintUrl) })
+        foreach (var (name, url) in new[] { ("Input.PublicUrl", Input.PublicUrl), ("Input.PrivacyUrl", Input.PrivacyUrl), ("Input.ImprintUrl", Input.ImprintUrl) })
         {
             if (!string.IsNullOrWhiteSpace(url) && (!Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme is not ("https" or "http")))
             {

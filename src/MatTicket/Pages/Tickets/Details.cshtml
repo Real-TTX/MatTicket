@@ -75,23 +75,27 @@
                     }
                 </ol>
 
-                @if (t.Status != TicketStatus.Closed)
+                @if (t.Status != TicketStatus.Closed || Model.ReplyError is not null)
                 {
                     <form class="mat-form mt-composer" method="post" asp-page-handler="Reply" asp-route-id="@t.Id" novalidate data-composer>
-                        <input type="hidden" name="AiRunId" value="" data-ai-run />
+                        <input type="hidden" name="AiRunId" value="@Model.AiRunId" data-ai-run />
                         <fieldset class="mat-field mat-fieldset">
                             <legend class="mat-sr-only">Art der Nachricht</legend>
                             <div class="mat-seg" role="group" aria-label="Art der Nachricht">
-                                <label class="mat-seg__btn"><input type="radio" name="Kind" value="reply" checked class="mat-sr-only" data-composer-kind />@Ui.Icon("send")<span>Antwort an Kunde</span></label>
-                                <label class="mat-seg__btn"><input type="radio" name="Kind" value="note" class="mat-sr-only" data-composer-kind />@Ui.Icon("lock")<span>Interne Notiz</span></label>
+                                <label class="mat-seg__btn"><input type="radio" name="Kind" value="reply" checked="@(Model.Kind != "note")" class="mat-sr-only" data-composer-kind />@Ui.Icon("send")<span>Antwort an Kunde</span></label>
+                                <label class="mat-seg__btn"><input type="radio" name="Kind" value="note" checked="@(Model.Kind == "note")" class="mat-sr-only" data-composer-kind />@Ui.Icon("lock")<span>Interne Notiz</span></label>
                             </div>
                         </fieldset>
                         <div class="mat-field">
                             <label class="mat-label" for="reply-body">Nachricht</label>
                             <div class="mt-rte" data-rte>
-                                <input type="hidden" name="Body" id="reply-body-value" data-rte-value />
-                                <div class="mt-rte__area mt-richtext" id="reply-body" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Nachricht" data-rte-area data-placeholder="Antwort schreiben …"></div>
+                                <input type="hidden" name="Body" id="reply-body-value" data-rte-value value="@Model.Body" />
+                                <div class="mt-rte__area mt-richtext" id="reply-body" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Nachricht" data-rte-area data-placeholder="Antwort schreiben …">@Html.Raw(Core.Text.HtmlSafe.Clean(Model.Body))</div>
                             </div>
+                            @if (Model.ReplyError is not null)
+                            {
+                                <span class="mat-error" role="alert">@Model.ReplyError</span>
+                            }
                             @if (string.IsNullOrEmpty(t.RequesterEmail))
                             {
                                 <span class="mat-hint">Zu diesem Ticket gibt es keine E-Mail-Adresse: der Kunde sieht Antworten nur über den Link seines Tickets.</span>
@@ -99,7 +103,7 @@
                         </div>
                         <div class="mat-alert mat-alert--info" data-ai-note hidden>@Ui.Icon("sparkles")<div class="mat-alert__body" data-ai-note-text></div></div>
                         <div class="mat-form__grid">
-                            <mt-select name="StatusAfter" id="status-after" label="Danach" items="afterOptions" />
+                            <mt-select name="StatusAfter" id="status-after" label="Danach" items="afterOptions" value="@Model.StatusAfter" />
                         </div>
                         <div class="mat-btn-row">
                             <button type="submit" class="mat-btn mat-btn--primary">@Ui.Icon("send")<span>Senden</span></button>
@@ -202,7 +206,7 @@
                     }
                     <form class="mat-form" method="post" asp-page-handler="LinkContact" asp-route-id="@t.Id" novalidate>
                         <div class="mat-form__grid">
-                            <mt-picker name="ContactId" id="link-contact" label="Kontakt" items="Model.Contacts" placeholder="Kein Kontakt" full="true" />
+                            <mt-picker name="ContactId" id="link-contact" label="Kontakt" items="Model.Contacts" source-url="/api/crm/contacts" placeholder="Kein Kontakt" full="true" />
                         </div>
                         <div class="mat-btn-row"><button type="submit" class="mat-btn mat-btn--secondary">@Ui.Icon("link")<span>Verknüpfen</span></button></div>
                     </form>
@@ -214,6 +218,7 @@
     <aside class="mat-stack" aria-label="Eigenschaften des Tickets">
         <mt-card title="Eigenschaften" icon="sliders">
             <form class="mat-form" method="post" asp-page-handler="Properties" asp-route-id="@t.Id" novalidate>
+                <input type="hidden" name="Was" value="@TicketLogic.PropertiesOf(t).ToText()" />
                 <mt-select for="Status" id="prop-status" label="Status" items="statuses" />
                 <mt-select for="Priority" id="prop-priority" label="Priorität" items="priorities" />
                 <mt-picker name="CategoryId" id="prop-category" label="Kategorie" items="Model.Categories" value="@t.CategoryId" placeholder="Keine" />

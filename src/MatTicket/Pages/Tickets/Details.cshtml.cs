@@ -83,24 +83,46 @@ public sealed class DetailsModel(Biz biz) : PageModelBase
     [BindProperty]
     public string? ContactId { get; set; }
 
+    /// <summary>The properties as the page showed them, so that only what was changed here is written.</summary>
+    [BindProperty]
+    public string? Was { get; set; }
+
+    /// <summary>Why the message was not accepted; the page then keeps what was typed.</summary>
+    public string? ReplyError { get; private set; }
+
     public async Task<IActionResult> OnGetAsync() => await LoadAsync() ? Page() : NotFound();
 
     public async Task<IActionResult> OnPostPropertiesAsync()
         => await RunAsync(async () =>
         {
             DateOnly? due = DateOnly.TryParse(DueDate, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : null;
-            await TicketLogic.SavePropertiesAsync(biz, Id, new TicketLogic.Properties(Status, Priority, IdOf(CategoryId), IdOf(DepartmentId), IdOf(TeamId), IdOf(AssigneeUserId), due));
+            await TicketLogic.SavePropertiesAsync(biz, Id, new TicketLogic.Properties(Status, Priority, IdOf(CategoryId), IdOf(DepartmentId), IdOf(TeamId), IdOf(AssigneeUserId), due), TicketLogic.Properties.FromText(Was));
             return "Gespeichert.";
         });
 
     public async Task<IActionResult> OnPostReplyAsync()
-        => await RunAsync(async () =>
+    {
+        try
         {
             var note = Kind == "note";
             TicketStatus? after = Enum.TryParse<TicketStatus>(StatusAfter, out var s) ? s : null;
             await TicketLogic.ReplyAsync(biz, Id, Body ?? "", note, after, IdOf(AiRunId));
-            return note ? "Die Notiz ist gespeichert." : "Die Antwort ist gesendet.";
-        }, "verlauf");
+            Flash(note ? "Die Notiz ist gespeichert." : "Die Antwort ist gesendet.");
+            return await BackAsync("verlauf");
+        }
+        catch (BizException ex)
+        {
+            // The text stays on the page: nobody writes a long answer twice.
+            if (!await LoadAsync())
+            {
+                return NotFound();
+            }
+
+            Tab = "verlauf";
+            ReplyError = ex.Message;
+            return Page();
+        }
+    }
 
     public async Task<IActionResult> OnPostMoveAsync()
         => await RunAsync(async () =>
@@ -152,7 +174,19 @@ public sealed class DetailsModel(Biz biz) : PageModelBase
             FlashError(ex.Message);
         }
 
-        return RedirectToPage(new { id = Id, tab });
+        return await BackAsync(tab);
+    }
+
+    /// <summary>Back to the ticket, or to the list when it now belongs to somebody else.</summary>
+    private async Task<IActionResult> BackAsync(string? tab)
+        => await TicketLogic.IsVisibleAsync(biz, Id) ? RedirectToPage(new { id = Id, tab }) : RedirectToPage("/Tickets/Index");
+
+    private async Task AddCurrentAsync(List<SelectListItem> items, long? id, Func<Biz, long, Task<string?>> name, string why)
+    {
+        if (id is { } current && items.All(i => i.Value != current.ToString()) && await name(biz, current) is { } text)
+        {
+            items.Add(new SelectListItem($"{text} ({why})", current.ToString()));
+        }
     }
 
     private static long? IdOf(string? value) => IdList.Parse(value).Cast<long?>().FirstOrDefault();
@@ -192,7 +226,10 @@ public sealed class DetailsModel(Biz biz) : PageModelBase
         Departments = Controls.Options.From(await OrganizationLogic.DepartmentChoicesAsync(biz));
         Teams = Controls.Options.From(await OrganizationLogic.TeamChoicesAsync(biz));
         Agents = Controls.Options.From(await OrganizationLogic.AgentChoicesAsync(biz));
-        Contacts = Controls.Options.From(await CrmLogic.ContactChoicesAsync(biz));
+        Contacts = [];
+        // A category that was deleted, or somebody who left, is no choice any more but still what the ticket has: the field must be able to name it.
+        await AddCurrentAsync(Categories, ticket.CategoryId, TicketLogic.CategoryNameAsync, "gelöscht");
+        await AddCurrentAsync(Agents, ticket.AssigneeUserId, TicketLogic.UserNameAsync, "nicht mehr aktiv");
 
         ViewData["OwnHead"] = true;
         ViewData["Title"] = $"{ticket.Number} · {ticket.Subject}";

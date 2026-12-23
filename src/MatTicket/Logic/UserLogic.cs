@@ -24,17 +24,38 @@ public static class UserLogic
 
     // ------------------------------------------------------------------------------------------------ first start
 
-    public static Task<bool> HasAdminAsync(MtDbContext db) => db.User.AnyAsync(u => u.Role == UserRole.Admin);
+    /// <summary>Whether anybody ever had an account here (also a deleted one): only a really new installation offers the first start to a stranger.</summary>
+    public static Task<bool> IsSetUpAsync(MtDbContext db) => db.User.IgnoreQueryFilters().AnyAsync();
 
-    /// <summary>Creates the first administrator; only while there is none (anyone may call it then, nobody afterwards).</summary>
+    /// <summary>Creates the first administrator; only in a new installation (anyone may call it then, nobody afterwards).</summary>
     public static async Task<User> CreateFirstAdminAsync(Biz biz, string email, string displayName, string password)
     {
-        if (await HasAdminAsync(biz.Db))
+        // Two people who send the page at the same moment: the second one waits here and then finds the first.
+        await using var transaction = await biz.Db.Database.BeginTransactionAsync();
+        await biz.Db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock(2740)");
+        if (await IsSetUpAsync(biz.Db))
         {
             throw new ForbiddenException("Es gibt schon einen Administrator.");
         }
 
-        return await CreateAsync(biz.Db, email, displayName, UserRole.Admin, password, biz.Now);
+        var admin = await CreateAsync(biz.Db, email, displayName, UserRole.Admin, password, biz.Now);
+        await transaction.CommitAsync();
+        return admin;
+    }
+
+    /// <summary>Whether somebody else could still administrate the app without this person.</summary>
+    internal static Task<bool> HasOtherAdminAsync(MtDbContext db, long userId)
+        => db.User.AnyAsync(u => u.Id != userId && u.Role == UserRole.Admin && u.IsActive);
+
+    /// <summary>Forgets which Microsoft account belongs to the person; the next sign-in with their address links it again (their account there was created anew).</summary>
+    public static async Task UnlinkEntraAsync(Biz biz, long id)
+    {
+        biz.RequireAdmin();
+        var user = await biz.Db.User.FirstOrDefaultAsync(u => u.Id == id) ?? throw new BizException("Den Benutzer gibt es nicht mehr.");
+        user.EntraObjectId = null;
+        user.EntraGroupsJson = PortalLogic.GroupsToJson([]);
+        await biz.Db.SaveChangesAsync();
+        await biz.Log.LogAsync("Verknüpfung mit Entra gelöst", nameof(User), id, user.Email);
     }
 
     private static async Task<User> CreateAsync(MtDbContext db, string email, string displayName, UserRole role, string? password, DateTime now)
@@ -135,7 +156,14 @@ public static class UserLogic
         var deactivated = user.IsActive && !input.IsActive;
         user.IsActive = input.IsActive;
         await biz.Db.SaveChangesAsync();
-        await SetTeamsAsync(biz, user.Id, input.TeamIds);
+        if (deactivated || input.Role == UserRole.Requester)
+        {
+            // Open tickets go back to the team; what is solved keeps the name of who solved it.
+            await biz.Db.Ticket.Where(t => t.AssigneeUserId == user.Id && t.Status != TicketStatus.Resolved && t.Status != TicketStatus.Closed)
+                .ExecuteUpdateAsync(s => s.SetProperty(t => t.AssigneeUserId, (long?)null));
+        }
+
+        await SetTeamsAsync(biz, user.Id, input.Role == UserRole.Requester ? [] : input.TeamIds);
 
         cache.InvalidateUser(user.Id);
         if (deactivated || (id is not null && !string.IsNullOrEmpty(input.Password)))

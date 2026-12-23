@@ -11,7 +11,7 @@ namespace MatTicket.Pages.Account;
 /// short-lived cookie of the answer is removed. Whoever is in no mapped group sees "Kein Zugriff" with the reason.
 /// </summary>
 [AllowAnonymous]
-public sealed class EntraCallbackModel(Biz biz, SignInService signIn) : PageModelBase
+public sealed class EntraCallbackModel(Biz biz, SignInService signIn, TwoFactorTicket ticket) : PageModelBase
 {
     public string? Reason { get; private set; }
 
@@ -21,7 +21,7 @@ public sealed class EntraCallbackModel(Biz biz, SignInService signIn) : PageMode
         await HttpContext.SignOutAsync(EntraLogic.ExternalScheme);
         if (!result.Succeeded || result.Principal is null)
         {
-            return RedirectToPage("/Account/Login", new { entra = "Die Antwort von Microsoft ist abgelaufen oder fehlt. Bitte noch einmal anmelden." });
+            return RedirectToPage("/Account/Login", new { entra = "expired" });
         }
 
         var outcome = await EntraLogic.SignInAsync(biz, result.Principal);
@@ -33,8 +33,15 @@ public sealed class EntraCallbackModel(Biz biz, SignInService signIn) : PageMode
             return Page();
         }
 
+        // Whoever set up a second factor here is asked for it on every way in.
+        if (SignInService.NeedsSecondFactor(outcome.User))
+        {
+            ticket.Issue(HttpContext, outcome.User.Id, returnUrl);
+            return RedirectToPage("/Account/TwoFactor");
+        }
+
         await signIn.StartSessionAsync(HttpContext, outcome.User);
-        await biz.Log.LogAsync("Anmeldung mit Entra", "User", outcome.User.Id, outcome.User.Email);
+        await biz.Log.LogAsync("Anmeldung mit Entra", "User", outcome.User.Id, outcome.User.Email, outcome.User);
         return LocalRedirect(SafeReturn(returnUrl, "/"));
     }
 }

@@ -63,7 +63,7 @@ builder.Services.AddSingleton<TwoFactorTicket>();
 builder.Services.AddSingleton<ActivityLogger>();
 builder.Services.AddSingleton<SetupState>();
 builder.Services.AddSingleton<SettingStore>();
-builder.Services.AddSingleton<MailQueue>();
+builder.Services.AddSingleton<SmtpTransport>();
 builder.Services.AddHostedService<MailSender>();
 builder.Services.AddSingleton<AiSecretStore>();
 builder.Services.AddSingleton<AiRateLimiter>();
@@ -74,7 +74,7 @@ builder.Services.AddHostedService<SyncScheduler>();
 builder.Services.AddScoped<SessionCookieEvents>();
 builder.Services.AddScoped<SignInService>();
 builder.Services.AddScoped<TwoFactorService>();
-builder.Services.AddScoped<PublicUrl>();
+
 builder.Services.AddScoped<Biz>();
 builder.Services.AddScoped<NavCounts>();
 builder.Services.AddScoped<ShellFactory>();
@@ -110,6 +110,9 @@ builder.Services.AddAuthentication(SignInService.CookieScheme)
     })
     .AddOpenIdConnect(EntraLogic.Scheme, "Microsoft", _ => { });
 builder.Services.AddSingleton<IConfigureOptions<OpenIdConnectOptions>, EntraOptionsSetup>();
+builder.Services.AddSingleton<ExternalTicketStore>();
+builder.Services.AddOptions<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>(EntraLogic.ExternalScheme)
+    .Configure<ExternalTicketStore>((options, store) => options.SessionStore = store);
 
 builder.Services.AddAuthorizationBuilder()
     // Everything needs a signed-in agent or administrator unless a page says otherwise: a new page is closed by default.
@@ -146,6 +149,21 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
     options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
+    // Only a proxy may say where a request came from; anybody else could pick a new address for every try.
+    var trusted = string.IsNullOrWhiteSpace(config.Current.Server.TrustedProxies)
+        ? "127.0.0.0/8, ::1/128, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, fc00::/7, fe80::/10"
+        : config.Current.Server.TrustedProxies;
+    foreach (var entry in trusted.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+    {
+        if (System.Net.IPNetwork.TryParse(entry, out var network))
+        {
+            options.KnownIPNetworks.Add(network);
+        }
+        else if (System.Net.IPAddress.TryParse(entry, out var address))
+        {
+            options.KnownProxies.Add(address);
+        }
+    }
 });
 
 var app = builder.Build();
@@ -188,7 +206,6 @@ app.Use(async (context, next) =>
 
 app.Use(async (context, next) =>
 {
-    PublicUrl.Remember(context);
     var headers = context.Response.Headers;
     headers["X-Content-Type-Options"] = "nosniff";
     headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
@@ -225,7 +242,7 @@ app.Use(async (context, next) =>
         && !path.StartsWithSegments("/js") && !path.StartsWithSegments("/ui") && !path.StartsWithSegments("/img") && !path.StartsWithSegments("/Offline")
         && !path.Value!.EndsWith(".svg", StringComparison.OrdinalIgnoreCase) && !path.Value.EndsWith(".webmanifest", StringComparison.OrdinalIgnoreCase)
         && path.Value is not ("/sw.js" or "/robots.txt" or "/llms.txt")
-        && !await context.RequestServices.GetRequiredService<SetupState>().HasAdminAsync(context.RequestServices))
+        && !await context.RequestServices.GetRequiredService<SetupState>().IsSetUpAsync(context.RequestServices))
     {
         context.Response.Redirect("/Account/Setup");
         return;
@@ -236,10 +253,27 @@ app.Use(async (context, next) =>
 
 app.UseAuthorization();
 
+// The address the team uses is the one for the links in mails (the anonymous requests and the health check say nothing about it).
+app.Use(async (context, next) =>
+{
+    if (context.User.IsInRole(nameof(UserRole.Admin)) || context.User.IsInRole(nameof(UserRole.Agent)))
+    {
+        PublicUrl.RememberStaff(context);
+        if (context.User.IsInRole(nameof(UserRole.Admin)) && string.IsNullOrWhiteSpace(settings.Get<SiteSettings>(SettingStore.Site).PublicUrl))
+        {
+            // Kept for the time after a restart; the administrator can change it under "Portal und Regeln".
+            var site = settings.Get<SiteSettings>(SettingStore.Site);
+            site.PublicUrl = PublicUrl.Of(context);
+            await settings.SetAsync(context.RequestServices.GetRequiredService<MtDbContext>(), SettingStore.Site, site);
+        }
+    }
+
+    await next();
+});
+
 app.MapGet("/health", async (MtDbContext db) =>
 {
-    await db.Database.CanConnectAsync();
-    return Results.Text("ok");
+    return await db.Database.CanConnectAsync() ? Results.Text("ok") : Results.Text("no database", statusCode: StatusCodes.Status503ServiceUnavailable);
 }).AllowAnonymous();
 
 app.MapPost("/api/theme", async (HttpContext http, IAntiforgery antiforgery, Biz biz, SignInService signIn) =>
@@ -380,14 +414,14 @@ public sealed class SetupState
 {
     private volatile bool _done;
 
-    public async Task<bool> HasAdminAsync(IServiceProvider services)
+    public async Task<bool> IsSetUpAsync(IServiceProvider services)
     {
         if (_done)
         {
             return true;
         }
 
-        _done = await UserLogic.HasAdminAsync(services.GetRequiredService<MtDbContext>());
+        _done = await UserLogic.IsSetUpAsync(services.GetRequiredService<MtDbContext>());
         return _done;
     }
 

@@ -64,6 +64,13 @@ public static class SystemLogic
         }
 
         var db = biz.Db;
+        if (await db.TicketForm.AnyAsync(f => f.Slug == "it-support" || f.Slug == "service"))
+        {
+            throw new BizException("Es gibt schon ein Formular mit der Adresse /it-support oder /service. Ändere seine Adresse, dann lassen sich die Beispiele anlegen.");
+        }
+
+        // All or nothing: half an example company could not be completed later.
+        await using var transaction = await db.Database.BeginTransactionAsync();
         Department Dept(string name, string description, string colour, int order) => new() { Name = name, Description = description, Colour = colour, SortOrder = order };
         var it = Dept("IT-Support", "Rechner, Drucker, E-Mail, Zugänge und Software", "#2563eb", 1);
         var service = Dept("Kundenservice", "Fragen zu Aufträgen, Lieferungen und Verträgen", "#0d9488", 2);
@@ -229,6 +236,7 @@ public static class SystemLogic
             await SettingLogic.SaveAsync(biz, SettingStore.Site, site, "Portal-Text gesetzt");
         }
 
+        await transaction.CommitAsync();
         await biz.Log.LogAsync("Beispieldaten angelegt", null, null, "Abteilungen, Teams, Kategorien, Formulare, CRM und Tickets");
     }
 

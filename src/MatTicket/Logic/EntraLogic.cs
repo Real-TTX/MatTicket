@@ -138,6 +138,7 @@ public static class EntraLogic
 
         if (roles.Count == 0)
         {
+            await WithdrawAsync(biz, oid);
             return new Outcome(null, groups.Count == 0
                 ? "Microsoft hat keine Gruppen mitgeschickt. In der App-Registrierung fehlt der Gruppenanspruch (Tokenkonfiguration → Gruppenanspruch hinzufügen)."
                 : "Du bist in keiner Gruppe, die für MatTicket freigegeben ist. Bitte wende dich an die Administration.");
@@ -153,6 +154,11 @@ public static class EntraLogic
         if (user is null && email.Length > 0)
         {
             user = await biz.Db.User.Include(u => u.Totp).FirstOrDefaultAsync(u => u.Email == email && u.EntraObjectId == null);
+        }
+
+        if (user is null && email.Length > 0 && await biz.Db.User.AnyAsync(u => u.Email == email))
+        {
+            return new Outcome(null, "Zu deiner Adresse gehört in MatTicket schon ein anderes Microsoft-Konto. Die Administration kann die alte Verknüpfung beim Benutzer lösen; danach klappt die Anmeldung wieder.");
         }
 
         if (user is null)
@@ -172,7 +178,12 @@ public static class EntraLogic
         user.EntraObjectId = oid;
         user.Source = AuthSource.Entra;
         user.EntraGroupsJson = groupsJson;
-        if (user.Role != role)
+        if (user.Role == UserRole.Admin && role != UserRole.Admin && !await UserLogic.HasOtherAdminAsync(biz.Db, user.Id))
+        {
+            // The groups are not set up completely yet: without this the app would have nobody left who can do it.
+            await biz.Log.LogAsync("Rolle aus Entra nicht übernommen", nameof(User), user.Id, $"{user.Email} bleibt Administrator: es gibt keinen anderen");
+        }
+        else if (user.Role != role)
         {
             await biz.Log.LogAsync("Rolle aus Entra übernommen", nameof(User), user.Id, $"{user.Role} → {role}");
             user.Role = role;
@@ -187,6 +198,42 @@ public static class EntraLogic
         biz.Service<SessionCache>().InvalidateUser(user.Id);
         return new Outcome(user, null);
     }
+
+    /// <summary>
+    /// Microsoft says the person is in no group any more: the open sessions end and the account falls back to a requester, so the emergency
+    /// password does not keep the old rights either. A mapped group brings the role back at the next sign-in.
+    /// </summary>
+    private static async Task WithdrawAsync(Biz biz, string oid)
+    {
+        var user = await biz.Db.User.FirstOrDefaultAsync(u => u.EntraObjectId == oid);
+        if (user is null || (user.Role == UserRole.Admin && !await UserLogic.HasOtherAdminAsync(biz.Db, user.Id)))
+        {
+            return;
+        }
+
+        user.EntraGroupsJson = PortalLogic.GroupsToJson([]);
+        user.Role = UserRole.Requester;
+        await biz.Db.SaveChangesAsync();
+        await biz.Service<SignInService>().EndAllSessionsAsync(user.Id);
+        await biz.Log.LogAsync("Zugang aus Entra entzogen", nameof(User), user.Id, user.Email);
+    }
+
+    /// <summary>
+    /// What the sign-in page says for the code in its address. Only these texts are shown: a link could otherwise put any message on the page.
+    /// </summary>
+    public static string? ReasonText(string? code) => code switch
+    {
+        null or "" => null,
+        "setup" => "Die Anmeldung mit Microsoft ist nicht vollständig eingerichtet.",
+        "expired" => "Die Antwort von Microsoft ist abgelaufen oder fehlt. Bitte noch einmal anmelden.",
+        "redirect" => "Die Rückruf-Adresse ist in der App-Registrierung nicht eingetragen (AADSTS50011).",
+        "secret" => "Der geheime Clientschlüssel stimmt nicht oder ist abgelaufen (AADSTS7000215).",
+        "client" => "Die Client-ID ist in diesem Tenant nicht bekannt (AADSTS700016).",
+        "tenant" => "Den Tenant gibt es nicht (AADSTS90002).",
+        "cancelled" => "Die Anmeldung wurde abgebrochen oder abgelehnt.",
+        "unreachable" => "Microsoft kennt diesen Tenant nicht oder ist gerade nicht erreichbar. Bitte die Tenant-ID prüfen.",
+        _ => "Die Anmeldung mit Microsoft ist fehlgeschlagen. Der Grund steht im Protokoll des Servers.",
+    };
 }
 
 /// <summary>
@@ -225,7 +272,7 @@ public sealed class EntraOptionsSetup(SettingStore store, Configuration.SecretPr
             {
                 if (!store.Get<EntraSettings>(SettingStore.Entra).IsUsable)
                 {
-                    context.Response.Redirect("/Account/Login?entra=" + Uri.EscapeDataString("Die Anmeldung mit Microsoft ist nicht vollständig eingerichtet."));
+                    context.Response.Redirect("/Account/Login?entra=setup");
                     context.HandleResponse();
                 }
 
@@ -234,14 +281,15 @@ public sealed class EntraOptionsSetup(SettingStore store, Configuration.SecretPr
             OnRemoteFailure = context =>
             {
                 var message = context.Failure?.Message ?? "Unbekannter Fehler";
-                var reason = message.Contains("AADSTS50011", StringComparison.Ordinal) ? "Die Rückruf-Adresse ist in der App-Registrierung nicht eingetragen (AADSTS50011)."
-                    : message.Contains("AADSTS7000215", StringComparison.Ordinal) ? "Der geheime Clientschlüssel stimmt nicht oder ist abgelaufen (AADSTS7000215)."
-                    : message.Contains("AADSTS700016", StringComparison.Ordinal) ? "Die Client-ID ist in diesem Tenant nicht bekannt (AADSTS700016)."
-                    : message.Contains("AADSTS90002", StringComparison.Ordinal) ? "Den Tenant gibt es nicht (AADSTS90002)."
-                    : message.Contains("access_denied", StringComparison.OrdinalIgnoreCase) ? "Die Anmeldung wurde abgebrochen oder abgelehnt."
-                    : message.Contains("IDX20803", StringComparison.Ordinal) || message.Contains("IDX20804", StringComparison.Ordinal) ? "Microsoft ist gerade nicht erreichbar (Metadaten konnten nicht geladen werden)."
-                    : "Die Anmeldung mit Microsoft ist fehlgeschlagen: " + (message.Length > 300 ? message[..300] : message);
-                context.Response.Redirect("/Account/Login?entra=" + Uri.EscapeDataString(reason));
+                var reason = message.Contains("AADSTS50011", StringComparison.Ordinal) ? "redirect"
+                    : message.Contains("AADSTS7000215", StringComparison.Ordinal) ? "secret"
+                    : message.Contains("AADSTS700016", StringComparison.Ordinal) ? "client"
+                    : message.Contains("AADSTS90002", StringComparison.Ordinal) ? "tenant"
+                    : message.Contains("access_denied", StringComparison.OrdinalIgnoreCase) ? "cancelled"
+                    : message.Contains("IDX20803", StringComparison.Ordinal) || message.Contains("IDX20804", StringComparison.Ordinal) ? "unreachable"
+                    : "failed";
+                context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Entra").LogWarning("The sign-in with Microsoft failed: {Message}", message);
+                context.Response.Redirect("/Account/Login?entra=" + reason);
                 context.HandleResponse();
                 return Task.CompletedTask;
             },

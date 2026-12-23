@@ -32,7 +32,7 @@ public sealed class IndexModel(Biz biz) : PageModelBase
             Sorts = new Dictionary<string, (string, Func<IQueryable<Category>, bool, IOrderedQueryable<Category>>)>
             {
                 ["tree"] = ("Baum", (q, d) => q.OrderBy(c => c.Parent != null ? c.Parent.SortOrder : c.SortOrder).ThenBy(c => c.Parent != null ? c.Parent.Name : c.Name).ThenBy(c => c.ParentId != null).ThenBy(c => c.SortOrder).ThenBy(c => c.Name)),
-                ["name"] = ("Name", (q, d) => d ? q.OrderByDescending(c => c.Name) : q.OrderBy(c => c.Name)),
+                ["name"] = ("Name", (q, d) => d ? q.OrderByDescending(c => c.Name).ThenBy(c => c.Id) : q.OrderBy(c => c.Name).ThenBy(c => c.Id)),
             },
             DefaultSort = "tree",
             PageSize = 50,

@@ -37,13 +37,13 @@ public sealed class ActivityModel(Biz biz) : PageModelBase
                 new FilterSpec<ActivityLog>("zeit", "Zeitraum", [new("heute", "Heute"), new("woche", "Letzte 7 Tage"), new("monat", "Letzte 30 Tage")],
                     (q, v) =>
                     {
-                        var from = v switch { "heute" => now.AddDays(-1), "woche" => now.AddDays(-7), _ => now.AddDays(-30) };
+                        var from = v switch { "heute" => Fmt.UtcFromLocal(Fmt.Local(now).Date), "woche" => now.AddDays(-7), _ => now.AddDays(-30) };
                         return q.Where(a => a.OccurredDate >= from);
                     }),
                 new FilterSpec<ActivityLog>("art", "Bereich", [new("login", "Anmeldung"), new("user", "Benutzer"), new("ticket", "Tickets"), new("form", "Formulare"), new("crm", "CRM"), new("ai", "KI"), new("sync", "Sync")],
                     (q, v) => v switch
                     {
-                        "login" => q.Where(a => a.Action.StartsWith("Anmeldung") || a.Action.StartsWith("Abmeldung") || a.Action.Contains("Zwei-Faktor") || a.Action.Contains("Passwort") || a.Action.Contains("Entra")),
+                        "login" => q.Where(a => a.Action.StartsWith("Anmeldung") || a.Action.StartsWith("Abmeldung") || a.Action.Contains("Faktor") || a.Action.StartsWith("Konto gesperrt") || a.Action.Contains("Passwort") || a.Action.Contains("Entra")),
                         "user" => q.Where(a => a.EntityType == "User"),
                         "ticket" => q.Where(a => a.EntityType == "Ticket"),
                         "form" => q.Where(a => a.EntityType == "TicketForm" || a.EntityType == "Question" || a.EntityType == "Category"),

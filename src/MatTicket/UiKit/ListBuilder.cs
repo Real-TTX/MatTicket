@@ -93,6 +93,7 @@ public static class ListBuilder
             Sort = sort,
             Descending = descending,
             DefaultSort = spec.DefaultSort,
+            DefaultDescending = spec.DefaultDescending,
             Total = total,
             Matching = matching,
             Keep = spec.Keep,

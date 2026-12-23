@@ -40,7 +40,8 @@ public static class Totp
     public static long? Verify(string base32Secret, string? input, DateTimeOffset now, long lastUsedStep)
     {
         var digits = new string((input ?? string.Empty).Where(char.IsDigit).ToArray());
-        if (digits.Length != Digits)
+        // An empty secret (the key ring of the installation was lost) has codes that anybody can calculate.
+        if (digits.Length != Digits || string.IsNullOrWhiteSpace(base32Secret))
         {
             return null;
         }

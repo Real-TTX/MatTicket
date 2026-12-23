@@ -27,7 +27,7 @@ public sealed class IndexModel(Biz biz) : PageModelBase
             Sorts = new Dictionary<string, (string, Func<IQueryable<Team>, bool, IOrderedQueryable<Team>>)>
             {
                 ["department"] = ("Abteilung", (q, d) => d ? q.OrderByDescending(t => t.Department!.Name).ThenBy(t => t.Name) : q.OrderBy(t => t.Department!.Name).ThenBy(t => t.Name)),
-                ["name"] = ("Name", (q, d) => d ? q.OrderByDescending(t => t.Name) : q.OrderBy(t => t.Name)),
+                ["name"] = ("Name", (q, d) => d ? q.OrderByDescending(t => t.Name).ThenBy(t => t.Id) : q.OrderBy(t => t.Name).ThenBy(t => t.Id)),
             },
             DefaultSort = "department",
         };

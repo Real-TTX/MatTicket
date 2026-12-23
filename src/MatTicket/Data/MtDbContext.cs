@@ -29,6 +29,8 @@ public class MtDbContext(DbContextOptions<MtDbContext> options, ICurrentUser cur
 
     public DbSet<TicketMessage> TicketMessage => Set<TicketMessage>();
 
+    public DbSet<OutgoingMail> OutgoingMail => Set<OutgoingMail>();
+
     public DbSet<TicketForm> TicketForm => Set<TicketForm>();
 
     public DbSet<TicketFormVersion> TicketFormVersion => Set<TicketFormVersion>();
@@ -151,6 +153,13 @@ public class MtDbContext(DbContextOptions<MtDbContext> options, ICurrentUser cur
         {
             e.HasIndex(x => new { x.TicketId, x.CreateDate });
             e.HasOne(x => x.Ticket).WithMany(x => x.Messages).HasForeignKey(x => x.TicketId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<OutgoingMail>(e =>
+        {
+            e.HasIndex(x => x.NextAttemptDate);
+            e.HasOne(x => x.Ticket).WithMany().HasForeignKey(x => x.TicketId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.TicketMessage).WithMany().HasForeignKey(x => x.TicketMessageId).OnDelete(DeleteBehavior.Cascade);
         });
 
         b.Entity<TicketForm>(e =>

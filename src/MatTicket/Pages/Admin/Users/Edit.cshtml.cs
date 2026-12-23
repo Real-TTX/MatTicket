@@ -96,6 +96,13 @@ public sealed class EditModel(Biz biz) : PageModelBase
         return RedirectToPage(new { id = Id });
     }
 
+    public async Task<IActionResult> OnPostUnlinkEntraAsync()
+    {
+        await UserLogic.UnlinkEntraAsync(biz, Id ?? 0);
+        Flash("Die Verknüpfung ist gelöst. Bei der nächsten Anmeldung mit Microsoft wird das Konto über die Adresse neu verknüpft.");
+        return RedirectToPage(new { id = Id });
+    }
+
     public async Task<IActionResult> OnPostEndSessionsAsync()
     {
         var keep = Guid.TryParse(User.FindFirst(Services.AppClaims.Session)?.Value, out var token) ? token : (Guid?)null;

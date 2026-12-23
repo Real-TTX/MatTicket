@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace MatTicket.Pages.Admin;
 
 /// <summary>The sign-in with Microsoft Entra ID: tenant, client and secret (stored encrypted, never shown), the groups that may sign in, a short guide.</summary>
-public sealed class EntraModel(Biz biz, PublicUrl publicUrl) : PageModelBase
+public sealed class EntraModel(Biz biz) : PageModelBase
 {
     public sealed class InputModel
     {
@@ -47,7 +47,7 @@ public sealed class EntraModel(Biz biz, PublicUrl publicUrl) : PageModelBase
 
     public List<EntraGroupRole> Groups { get; private set; } = [];
 
-    public string CallbackUrl => publicUrl.Absolute(Settings.CallbackPath);
+    public string CallbackUrl => PublicUrl.Base(biz.Config, HttpContext) + Settings.CallbackPath;
 
     public async Task OnGetAsync()
     {

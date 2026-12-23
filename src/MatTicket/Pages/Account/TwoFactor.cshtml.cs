@@ -51,7 +51,7 @@ public sealed class TwoFactorModel(Biz biz, TwoFactorService twoFactor, SignInSe
 
         ticket.Clear(HttpContext);
         await signIn.StartSessionAsync(HttpContext, user, HttpContext.RequestAborted);
-        await biz.Log.LogAsync("Anmeldung mit zweitem Faktor", "User", user.Id, user.Email);
+        await biz.Log.LogAsync("Anmeldung mit zweitem Faktor", "User", user.Id, user.Email, user);
         return LocalRedirect(SafeReturn(returnUrl, "/"));
     }
 }

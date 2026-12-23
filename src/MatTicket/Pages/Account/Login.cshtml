@@ -11,9 +11,9 @@
         <p class="mat-muted">Anmelden</p>
     </div>
 
-    @if (!string.IsNullOrEmpty(Model.Entra))
+    @if (EntraLogic.ReasonText(Model.Entra) is { } entraReason)
     {
-        <div class="mat-alert mat-alert--danger" role="alert">@Ui.Icon("x-circle")<div class="mat-alert__body">@Model.Entra</div></div>
+        <div class="mat-alert mat-alert--danger" role="alert">@Ui.Icon("x-circle")<div class="mat-alert__body">@entraReason</div></div>
     }
 
     @if (Model.EntraAvailable)

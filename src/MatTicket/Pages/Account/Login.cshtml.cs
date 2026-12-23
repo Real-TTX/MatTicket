@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace MatTicket.Pages.Account;
 
 [AllowAnonymous]
-public sealed class LoginModel(SignInService signIn, TwoFactorTicket ticket, ActivityLogger log, MatTicket.Logic.SettingStore settings) : PageModelBase
+public sealed class LoginModel(SignInService signIn, TwoFactorTicket ticket, ActivityLogger log, MatTicket.Logic.SettingStore settings, Services.Ai.AiRateLimiter limiter) : PageModelBase
 {
     public sealed class InputModel
     {
@@ -27,7 +27,7 @@ public sealed class LoginModel(SignInService signIn, TwoFactorTicket ticket, Act
     [BindProperty(SupportsGet = true)]
     public string? ReturnUrl { get; set; }
 
-    /// <summary>Why the sign-in with Microsoft did not work (set by the handler of Entra or the callback).</summary>
+    /// <summary>The code of the reason why the sign-in with Microsoft did not work (<c>EntraLogic.ReasonText</c>).</summary>
     [BindProperty(SupportsGet = true)]
     public string? Entra { get; set; }
 
@@ -60,6 +60,12 @@ public sealed class LoginModel(SignInService signIn, TwoFactorTicket ticket, Act
             return Page();
         }
 
+        if (!limiter.TryTake("login:" + HttpContext.Connection.RemoteIpAddress, 20))
+        {
+            ModelState.AddModelError(string.Empty, "Zu viele Anmeldeversuche von dieser Adresse. Bitte warte eine Minute.");
+            return Page();
+        }
+
         var result = await signIn.CheckPasswordAsync(Input.Email, Input.Password, HttpContext.RequestAborted);
         switch (result.Outcome)
         {
@@ -69,19 +75,16 @@ public sealed class LoginModel(SignInService signIn, TwoFactorTicket ticket, Act
 
             case SignInOutcome.Success:
                 await signIn.StartSessionAsync(HttpContext, result.User!, HttpContext.RequestAborted);
-                await log.LogAsync("Anmeldung", "User", result.User!.Id, result.User.Email);
+                await log.LogAsync("Anmeldung", "User", result.User!.Id, result.User.Email, result.User);
                 return LocalRedirect(Landing());
-
-            case SignInOutcome.LockedOut:
-                ModelState.AddModelError(string.Empty, "Zu viele Fehlversuche. Das Konto ist für einige Minuten gesperrt.");
-                return Page();
 
             case SignInOutcome.Inactive:
                 ModelState.AddModelError(string.Empty, "Dieses Konto ist deaktiviert. Bitte wende dich an die Administration.");
                 return Page();
 
             default:
-                ModelState.AddModelError(string.Empty, "E-Mail-Adresse oder Passwort stimmen nicht.");
+                // One text for a wrong password, an unknown address and a locked account: the page does not tell who has an account.
+                ModelState.AddModelError(string.Empty, "E-Mail-Adresse oder Passwort stimmen nicht. Nach mehreren Fehlversuchen ist ein Konto für 15 Minuten gesperrt.");
                 return Page();
         }
     }

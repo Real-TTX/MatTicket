@@ -106,6 +106,9 @@ public sealed class SiteSettings
 
     public string ImprintUrl { get; set; } = "";
 
+    /// <summary>The address of the app for the links in mails; taken from the first visit of an administrator.</summary>
+    public string PublicUrl { get; set; } = "";
+
     /// <summary>The start page of the portal for customers (/hilfe): a text above the published forms.</summary>
     public string PortalIntro { get; set; } = "";
 }

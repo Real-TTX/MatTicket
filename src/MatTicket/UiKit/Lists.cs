@@ -38,6 +38,9 @@ public sealed class ToolbarModel
 
     public string DefaultSort { get; init; } = string.Empty;
 
+    /// <summary>The direction of the list when nobody chose one.</summary>
+    public bool DefaultDescending { get; init; }
+
     public int Total { get; init; }
 
     public int Matching { get; init; }
@@ -51,7 +54,7 @@ public sealed class ToolbarModel
 
     public int ActiveFilters => Filters.Count(f => !string.IsNullOrEmpty(f.Selected));
 
-    public bool SortActive => !string.IsNullOrEmpty(Sort) && (Sort != DefaultSort || Descending);
+    public bool SortActive => !string.IsNullOrEmpty(Sort) && (Sort != DefaultSort || Descending != DefaultDescending);
 
     public string SortLabel => SortOptions.FirstOrDefault(o => o.Value == (Sort ?? DefaultSort))?.Label ?? string.Empty;
 
@@ -84,10 +87,7 @@ public sealed class ToolbarModel
         if (remove != "sort" && SortActive)
         {
             pairs.Add(("sort", Sort));
-            if (Descending)
-            {
-                pairs.Add(("dir", "desc"));
-            }
+            pairs.Add(("dir", Descending ? "desc" : "asc"));
         }
 
         var query = string.Join("&", pairs.Where(p => !string.IsNullOrEmpty(p.Item2)).Select(p => $"{HttpUtility.UrlEncode(p.Item1)}={HttpUtility.UrlEncode(p.Item2)}"));

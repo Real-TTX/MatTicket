@@ -39,13 +39,13 @@ public sealed class SetupModel(Biz biz, SignInService signIn, SetupState setup) 
     public async Task<IActionResult> OnGetAsync()
     {
         ViewData["Title"] = "Einrichtung";
-        return await UserLogic.HasAdminAsync(biz.Db) ? RedirectToPage("/Account/Login") : Page();
+        return await UserLogic.IsSetUpAsync(biz.Db) ? RedirectToPage("/Account/Login") : Page();
     }
 
     public async Task<IActionResult> OnPostAsync()
     {
         ViewData["Title"] = "Einrichtung";
-        if (await UserLogic.HasAdminAsync(biz.Db))
+        if (await UserLogic.IsSetUpAsync(biz.Db))
         {
             return RedirectToPage("/Account/Login");
         }
@@ -70,7 +70,7 @@ public sealed class SetupModel(Biz biz, SignInService signIn, SetupState setup) 
         var admin = await UserLogic.CreateFirstAdminAsync(biz, Input.Email, Input.DisplayName, Input.Password);
         setup.MarkDone();
         await signIn.StartSessionAsync(HttpContext, admin);
-        await biz.Log.LogAsync("Einrichtung", "User", admin.Id, "Erster Administrator angelegt");
+        await biz.Log.LogAsync("Einrichtung", "User", admin.Id, "Erster Administrator angelegt", admin);
         Flash("Willkommen! Lege unter Einstellungen > System Beispieldaten an, oder baue dein erstes Formular.");
         return RedirectToPage("/Index");
     }

@@ -33,7 +33,7 @@ public abstract class TicketListModel(Biz biz) : PageModelBase
             all = all.Where(t => t.AssigneeUserId == me);
         }
 
-        scope ??= OnlyMine ? "offen" : "aktiv";
+        scope ??= "aktiv";
         var scoped = scope switch
         {
             "neu" => all.Where(t => t.Status == TicketStatus.New),
@@ -100,7 +100,7 @@ public abstract class TicketListModel(Biz biz) : PageModelBase
                 ["erstellt"] = ("Erstellt", (q, d) => d ? q.OrderByDescending(t => t.CreateDate) : q.OrderBy(t => t.CreateDate)),
                 ["prio"] = ("Priorität", (q, d) => d ? q.OrderByDescending(t => t.Priority == TicketPriority.Urgent ? 3 : t.Priority == TicketPriority.High ? 2 : t.Priority == TicketPriority.Normal ? 1 : 0).ThenByDescending(t => t.LastActivityDate)
                     : q.OrderBy(t => t.Priority == TicketPriority.Urgent ? 3 : t.Priority == TicketPriority.High ? 2 : t.Priority == TicketPriority.Normal ? 1 : 0).ThenByDescending(t => t.LastActivityDate)),
-                ["faellig"] = ("Fällig", (q, d) => d ? q.OrderByDescending(t => t.DueDate) : q.OrderBy(t => t.DueDate == null).ThenBy(t => t.DueDate)),
+                ["faellig"] = ("Fällig", (q, d) => d ? q.OrderBy(t => t.DueDate == null).ThenByDescending(t => t.DueDate).ThenBy(t => t.Id) : q.OrderBy(t => t.DueDate == null).ThenBy(t => t.DueDate).ThenBy(t => t.Id)),
                 ["nummer"] = ("Nummer", (q, d) => d ? q.OrderByDescending(t => t.Id) : q.OrderBy(t => t.Id)),
             },
             DefaultSort = "aktivitaet",
@@ -125,7 +125,7 @@ public abstract class TicketListModel(Biz biz) : PageModelBase
         t => [new RowAction("eye", "Öffnen", $"/Tickets/Details?id={t.Id}")]);
         Table = Table with
         {
-            EmptyTitle = OnlyMine ? "Dir ist nichts zugewiesen" : "Keine Tickets",
+            EmptyTitle = OnlyMine && counts.Count == 0 ? "Dir ist nichts zugewiesen" : "Keine Tickets",
             EmptyText = result.Toolbar.SearchActive || result.Toolbar.ActiveFilters > 0 ? "Ändere die Suche oder den Filter." : "Hier ist gerade nichts zu tun.",
             EmptyIcon = "inbox",
         };

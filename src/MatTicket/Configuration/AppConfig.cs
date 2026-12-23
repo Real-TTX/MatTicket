@@ -37,6 +37,12 @@ public sealed class ServerConfig
     /// <summary>The address people use, for the links in mails ("https://service.example.de"). Empty: taken from the request.</summary>
     public string PublicUrl { get; set; } = "";
 
+    /// <summary>
+    /// Addresses or networks of reverse proxies whose X-Forwarded headers are believed ("10.0.0.5, 192.168.1.0/24"). Empty: this machine and the
+    /// private networks, where the proxy of a small installation is. A proxy with a public address has to be entered here.
+    /// </summary>
+    public string TrustedProxies { get; set; } = "";
+
     /// <summary>"Europe/Berlin": the time zone of the installation, for dates and schedules.</summary>
     public string TimeZone { get; set; } = "Europe/Berlin";
 

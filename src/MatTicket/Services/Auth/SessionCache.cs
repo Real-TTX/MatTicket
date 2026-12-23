@@ -45,6 +45,13 @@ public sealed class SessionCache(IMemoryCache cache, TimeProvider clock)
             .Select(s => new SessionSnapshot(s.UserId, s.User!.DisplayName, s.User.Email, s.User.Role, s.User.Theme, s.User.Totp != null && s.User.Totp.IsConfirmed))
             .FirstOrDefaultAsync(ct);
 
+        if (snapshot is not null)
+        {
+            // "Zuletzt aktiv" on the security page; every five minutes is exact enough.
+            var stale = now.AddMinutes(-5);
+            await db.UserSession.Where(s => s.Token == token && s.LastSeenDate < stale).ExecuteUpdateAsync(s => s.SetProperty(x => x.LastSeenDate, now), ct);
+        }
+
         var epoch = snapshot is null ? 0 : _epochs.GetValueOrDefault(snapshot.UserId);
         cache.Set(token, new Entry(snapshot, epoch, Interlocked.Read(ref _all)), Lifetime);
         return snapshot;
