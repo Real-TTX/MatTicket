@@ -1,4 +1,6 @@
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
 namespace MatTicket.Tests.Integration;
@@ -11,6 +13,18 @@ public sealed class DbFactAttribute : FactAttribute
         if (AppFactory.Connection is null)
         {
             Skip = "MATTICKET_TEST_DB is not set.";
+        }
+    }
+}
+
+/// <summary>A test that also needs the server of another product; the variable holds its connection string.</summary>
+public sealed class ServerFactAttribute : FactAttribute
+{
+    public ServerFactAttribute(string variable)
+    {
+        if (AppFactory.Connection is null || string.IsNullOrEmpty(Environment.GetEnvironmentVariable(variable)))
+        {
+            Skip = $"MATTICKET_TEST_DB or {variable} is not set.";
         }
     }
 }
@@ -45,6 +59,10 @@ public sealed class AppFactory : WebApplicationFactory<Program>
         Environment.SetEnvironmentVariable("MATTICKET_DATA", Path.Combine(Path.GetTempPath(), "matticket-it-" + Guid.NewGuid().ToString("N")));
         Environment.SetEnvironmentVariable("ASPNETCORE_URLS", "http://127.0.0.1:0");
     }
+
+    /// <summary>The tests send mails step by step; the sender in the background would take them away in between.</summary>
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+        => builder.ConfigureServices(services => services.Remove(services.Single(s => s.ImplementationType == typeof(MatTicket.Services.Mail.MailSender))));
 
     public override async ValueTask DisposeAsync()
     {

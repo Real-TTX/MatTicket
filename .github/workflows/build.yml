@@ -19,7 +19,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
-    # The integration tests run against a real PostgreSQL.
+    # The integration tests run against a real PostgreSQL; the sync also reads from a MySQL and a SQL Server.
     services:
       postgres:
         image: postgres:17
@@ -33,6 +33,30 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: matticket
+          MYSQL_DATABASE: matticket_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pmatticket"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_SA_PASSWORD: MatTicket-Test-1
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P MatTicket-Test-1 -Q 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
 
     steps:
       - uses: actions/checkout@v4
@@ -71,6 +95,8 @@ jobs:
       - name: Test
         env:
           MATTICKET_TEST_DB: Host=localhost;Port=5432;Database=matticket_test;Username=postgres;Password=matticket
+          MATTICKET_TEST_MYSQL: Server=127.0.0.1;Port=3306;Database=matticket_test;User ID=root;Password=matticket
+          MATTICKET_TEST_MSSQL: Server=127.0.0.1,1433;User Id=sa;Password=MatTicket-Test-1;TrustServerCertificate=true
         # The GitHubActions logger shows every failed test as an annotation of the run (and in the summary of a pull request).
         run: dotnet test MatTicket.slnx -c Release --no-build --verbosity normal --logger GitHubActions
 

@@ -112,6 +112,7 @@ dotnet test MatTicket.slnx
 ```
 
 Mit `MATTICKET_TEST_DB=Host=localhost;Port=2742;Username=matticket;Password=matticket` laufen auch die Integrationstests gegen die echte Datenbank.
+`MATTICKET_TEST_MYSQL` und `MATTICKET_TEST_MSSQL` (Verbindungszeichenfolgen) schalten die Tests der Synchronisation mit MySQL und SQL Server dazu; in der CI laufen alle.
 `tests/e2e/pwa-check.js` prüft die PWA in Edge (Service Worker, Offline-Kopie, Offline-Seite), `tests/e2e/portal-access.js` wer im Portal was sieht (Gast, Anfragender, Service), `tests/e2e/screens.js` macht die Screenshots.
 
 ASP.NET Core 10 mit Razor Pages, EF Core 10 auf PostgreSQL 17. Die Geschäftslogik liegt in statischen Klassen (`src/MatTicket/Logic`), die jede Berechtigung
