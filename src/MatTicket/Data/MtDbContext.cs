@@ -136,6 +136,7 @@ public class MtDbContext(DbContextOptions<MtDbContext> options, ICurrentUser cur
             e.HasIndex(x => x.Number);
             e.HasIndex(x => x.Token).IsUnique();
             e.HasIndex(x => x.SubmissionKey).IsUnique();
+            e.Property(x => x.AiWork).HasDefaultValue(AiWork.None);
             e.HasIndex(x => x.Status);
             e.HasIndex(x => x.LastActivityDate);
             e.HasIndex(x => x.DepartmentId);
@@ -210,6 +211,7 @@ public class MtDbContext(DbContextOptions<MtDbContext> options, ICurrentUser cur
         b.Entity<AiJournalEntry>(e =>
         {
             e.HasIndex(x => x.AiRunId);
+            e.HasIndex(x => x.EntityId);
             e.HasOne(x => x.AiRun).WithMany().HasForeignKey(x => x.AiRunId).OnDelete(DeleteBehavior.Cascade);
         });
 

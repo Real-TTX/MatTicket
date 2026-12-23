@@ -427,7 +427,7 @@ public static class PortalLogic
 
         var walked = Walked(form.Definition, session, session.Answers);
         form = await WithCustomersAsync(biz, form, walked);
-        var result = await AiLogic.AssistAsync(biz.Db, biz.Services, form.Form.Id, form.Definition, step, walked, form.Lists, address);
+        var result = await AiLogic.AssistAsync(biz.Db, biz.Services, form.Form.Id, form.Definition, step, walked, form.Lists, address, form.Viewer.Name);
         session.AiStep = step.Id;
         session.AiRunId = result.RunId;
         session.AiHtml = result.Html;
@@ -498,6 +498,7 @@ public static class PortalLogic
             Subject = TicketLogic.Limit(subject, 300),
             Description = description,
             SubmissionKey = session.Key,
+            AiWork = (form.Form.AiTriage ? AiWork.Triage : AiWork.None) | (form.Form.AiAutoReply ? AiWork.AutoReply : AiWork.None),
             Source = TicketSource.Form,
             Status = TicketStatus.New,
             TicketFormId = form.Form.Id,
@@ -578,7 +579,7 @@ public static class PortalLogic
         }
 
 
-        biz.Service<AiQueue>().Enqueue(new AiTicketJob(ticket.Id, form.Form.AiTriage, form.Form.AiAutoReply));
+        biz.Service<AiQueue>().Enqueue(ticket.Id);
         await biz.Log.LogAsync("Ticket über Formular", nameof(Ticket), ticket.Id, ticket.Number);
         return ticket;
     }

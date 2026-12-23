@@ -270,7 +270,7 @@ public class ChatGptAccount
             var r = await SendAsync(HttpMethod.Post, $"{_ep.Issuer}/oauth/token", Form(new()
             {
                 ["grant_type"] = "refresh_token", ["refresh_token"] = t.RefreshToken, ["client_id"] = ClientId,
-            }), ct);
+            }), CancellationToken.None); // the old refresh token is used up now: the new one must arrive, whoever stops waiting
 
             if (r.NetError is null && r.Status == 200)
             {
@@ -278,7 +278,7 @@ public class ChatGptAccount
                 if (Apply(t, doc?.RootElement))
                 {
                     t.LastRefresh = DateTime.UtcNow; t.Error = null;
-                    await SaveAsync(t, ct);
+                    await SaveAsync(t, CancellationToken.None);
                     return (t.AccessToken, t.AccountId, null);
                 }
             }
@@ -372,7 +372,7 @@ public class ChatGptAccount
                 if (token is null) return Fail(error ?? "Nicht bei ChatGPT angemeldet.", model);
 
                 var client = _http();
-                client.Timeout = TimeSpan.FromSeconds(280);
+                client.Timeout = Timeout.InfiniteTimeSpan; // the caller sets the deadline (the setting "Zeitlimit")
                 using var req = new HttpRequestMessage(HttpMethod.Post, $"{_ep.BackendBase}/responses")
                 {
                     Content = new StringContent(body, Encoding.UTF8, "application/json"),

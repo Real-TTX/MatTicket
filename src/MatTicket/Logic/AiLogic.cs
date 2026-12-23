@@ -52,7 +52,7 @@ public static class AiLogic
         };
         db.AiRun.Add(run);
         var stepNo = 0;
-        void Step(AiStepKind kind, string text) => run.Steps.Add(new AiRunStep { Kind = kind, Text = Limit(text, 40_000), Number = ++stepNo, OccurredDate = clock.GetUtcNow().UtcDateTime, CreateUserId = call.UserId });
+        void Step(AiStepKind kind, string text) => run.Steps.Add(new AiRunStep { Kind = kind, Text = Limit(text.Replace("\0", "", StringComparison.Ordinal), 40_000), Number = ++stepNo, OccurredDate = clock.GetUtcNow().UtcDateTime, CreateUserId = call.UserId });
 
         async Task<Outcome> End(AiRunStatus status, string? error, JsonElement? result = null)
         {
@@ -64,7 +64,8 @@ public static class AiLogic
                 Step(status == AiRunStatus.LimitReached ? AiStepKind.Warning : AiStepKind.Result, error);
             }
 
-            await db.SaveChangesAsync(ct);
+            // Also when nobody waits any more: what the run cost and how it ended has to be known.
+            await db.SaveChangesAsync(CancellationToken.None);
             return new Outcome(run, result, error);
         }
 
@@ -76,7 +77,8 @@ public static class AiLogic
             return await End(AiRunStatus.Cancelled, "Die KI ist in den Einstellungen ausgeschaltet.");
         }
 
-        if (!services.GetRequiredService<AiRateLimiter>().TryTake(call.Address, settings.PerMinutePerAddress))
+        // The brake per address is for people; the worker (no address) is held by the monthly budget.
+        if (call.Address is { } from && !services.GetRequiredService<AiRateLimiter>().TryTake(from, settings.PerMinutePerAddress))
         {
             return await End(AiRunStatus.LimitReached, "Zu viele Anfragen in kurzer Zeit. Bitte in einer Minute erneut versuchen.");
         }
@@ -98,7 +100,8 @@ public static class AiLogic
         }
 
         if (call.VisitorHash is { } visitor && settings.VisitorDailyRuns > 0
-            && await db.AiRun.CountAsync(r => r.VisitorHash == visitor && r.StartDate >= now.Date, ct) >= settings.VisitorDailyRuns)
+            && await db.AiRun.CountAsync(r => r.VisitorHash == visitor && r.StartDate >= now.Date
+                && r.Status != AiRunStatus.LimitReached && r.Status != AiRunStatus.Cancelled && (r.Status != AiRunStatus.Error || r.CompletionTokens > 0), ct) >= settings.VisitorDailyRuns)
         {
             return await End(AiRunStatus.LimitReached, "Für heute sind keine weiteren automatischen Antworten möglich.");
         }
@@ -107,7 +110,10 @@ public static class AiLogic
         var transport = await TransportAsync(db, services, config, ct);
         if (transport is null)
         {
-            return await End(AiRunStatus.Error, "Es ist keine KI eingerichtet (Einstellungen → KI → Profile).");
+            var active = await db.AiProfile.AsNoTracking().Where(p => p.IsActive).Select(p => p.Name).FirstOrDefaultAsync(ct);
+            return await End(AiRunStatus.Error, active is null
+                ? "Es ist keine KI eingerichtet (Einstellungen → KI → Profile)."
+                : $"Dem Profil „{active}“ fehlt der Schlüssel oder die Anmeldung (Einstellungen → KI → Profile).");
         }
 
         run.ProfileName = transport.Name;
@@ -119,11 +125,34 @@ public static class AiLogic
         var messages = new List<AiMessage> { AiMessage.System(system), AiMessage.User(call.Situation) };
         Step(AiStepKind.Message, $"An {transport.Name} ({transport.Model}):\n\n{system}\n\n---\n\n{call.Situation}");
 
+        // Stored before the call, with what it will cost at least: the budgets see a running call, and a restart leaves a trace.
+        var reserved = TokenEstimate.Of(messages);
+        run.PromptTokens = reserved;
+        run.TokensEstimated = true;
+        await db.SaveChangesAsync(ct);
+        run.TokensEstimated = false;
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(settings.TimeoutSeconds, 30, 600)));
         var required = AiInstructions.RequiredField(call.Action);
         for (var attempt = 0; ; attempt++)
         {
-            var response = await transport.CompleteAsync(new AiRequest { Messages = messages, Json = true, MaxTokens = settings.MaxTokens }, ct);
-            var estimated = response.PromptTokens == 0 && response.CompletionTokens == 0;
+            AiResponse response;
+            try
+            {
+                response = await transport.CompleteAsync(new AiRequest { Messages = messages, Json = true, MaxTokens = settings.MaxTokens }, deadline.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                run.TokensEstimated = true;
+                var stopped = await End(ct.IsCancellationRequested ? AiRunStatus.Cancelled : AiRunStatus.Error, ct.IsCancellationRequested ? "Abgebrochen." : "Die KI hat nicht rechtzeitig geantwortet.");
+                ct.ThrowIfCancellationRequested();
+                return stopped;
+            }
+
+            run.PromptTokens -= reserved;
+            reserved = 0;
+            var estimated = response.Ok && response.PromptTokens == 0 && response.CompletionTokens == 0;
             run.PromptTokens += estimated ? TokenEstimate.Of(messages) : response.PromptTokens;
             run.CompletionTokens += estimated ? TokenEstimate.Of(response.Text) : response.CompletionTokens;
             run.TokensEstimated |= estimated;
@@ -141,8 +170,10 @@ public static class AiLogic
             var obj = LenientJson.FirstObject(response.Text);
             if (obj is { } o && o.TryGetProperty(required, out _))
             {
-                run.ResultJson = o.GetRawText();
-                return await End(AiRunStatus.Done, null, o);
+                // Written again: the models' trailing commas, comments and NUL characters are not JSON for the database.
+                run.ResultJson = System.Text.RegularExpressions.Regex.Replace(JsonSerializer.Serialize(o, Json), @"(?<!\\)((?:\\\\)*)\\u0000", "$1");
+                using var clean = JsonDocument.Parse(run.ResultJson);
+                return await End(AiRunStatus.Done, null, clean.RootElement.Clone());
             }
 
             // Only an announcement ("Ich schaue mir das an ...") or another shape: at most two nudges, then the run hangs.
@@ -183,8 +214,10 @@ public static class AiLogic
                     return new Transport("profile", profile.Name, profile.Model, (r, c) => account.CompleteAsync(profile.Model, r.Messages, c));
                 }
             }
-            else if (await secrets.LoadAsync(profile.SecretToken, AiSecretStore.ApiKey, ct) is { Length: > 0 } key)
+            else if (await secrets.LoadAsync(profile.SecretToken, AiSecretStore.ApiKey, ct) is var key && (!string.IsNullOrEmpty(key) || profile.Preset == "custom"))
             {
+                // An own server (Ollama, vLLM) often has no key.
+                key ??= "";
                 return new Transport("profile", profile.Name, profile.Model, (r, c) =>
                     ChatCompletionsClient.CompleteAsync(http.CreateClient("ai"), profile.BaseUrl, key, profile.Model, r, settings.MaxTokens, m => logger.LogWarning("{Message}", m), c));
             }
@@ -215,7 +248,7 @@ public static class AiLogic
         }
 
         var profile = await biz.Db.AiProfile.AsNoTracking().FirstOrDefaultAsync(p => p.IsActive);
-        return profile is not null && biz.Service<AiSecretStore>().Has(profile.SecretToken, profile.Provider == AiProvider.ChatGpt ? AiSecretStore.ChatGpt : AiSecretStore.ApiKey);
+        return profile is not null && ((profile.Provider != AiProvider.ChatGpt && profile.Preset == "custom") || biz.Service<AiSecretStore>().Has(profile.SecretToken, profile.Provider == AiProvider.ChatGpt ? AiSecretStore.ChatGpt : AiSecretStore.ApiKey));
     }
 
     // ================================================================================================ the situation (what the model sees)
@@ -225,7 +258,7 @@ public static class AiLogic
         var settings = store.Get<AiSettings>(SettingStore.Ai);
         var t = await db.Ticket.AsNoTracking().Include(x => x.Category).Include(x => x.Department).Include(x => x.Team)
             .Include(x => x.Messages.OrderBy(m => m.CreateDate)).AsSplitQuery().FirstAsync(x => x.Id == ticketId);
-        var names = new[] { t.RequesterName, t.RequesterCompany ?? "" };
+        var names = Pii.PersonNames(t.RequesterName).Append(t.RequesterCompany ?? "").ToList();
         string P(string? text) => settings.SendPersonalData ? text ?? "" : Pii.Mask(text, names);
 
         var sb = new StringBuilder();
@@ -242,7 +275,8 @@ public static class AiLogic
             sb.AppendLine("Kunde: [Name]");
         }
 
-        var answers = TicketLogic.Answers(t).Where(a => !string.IsNullOrWhiteSpace(a.Value)).ToList();
+        // What only the service sees stays out of a text that goes to the customer without anybody reading it first.
+        var answers = TicketLogic.Answers(t).Where(a => !string.IsNullOrWhiteSpace(a.Value) && (!a.Internal || withNotes || forTriage)).ToList();
         if (answers.Count > 0)
         {
             sb.AppendLine().AppendLine("Angaben im Formular:");
@@ -344,19 +378,37 @@ public static class AiLogic
         return await TriageInternalAsync(biz.Db, biz.Services, ticketId, biz.UserId, address);
     }
 
-    internal static async Task<string> TriageInternalAsync(MtDbContext db, IServiceProvider services, long ticketId, long? userId, string? address)
+    internal static async Task<string> TriageInternalAsync(MtDbContext db, IServiceProvider services, long ticketId, long? userId, string? address, CancellationToken ct = default)
     {
+        var seen = await db.Ticket.AsNoTracking().Where(t => t.Id == ticketId).Select(t => new { t.CategoryId, t.Priority, t.DepartmentId, t.TeamId }).FirstOrDefaultAsync(ct);
+        if (seen is null)
+        {
+            return "Das Ticket gibt es nicht mehr.";
+        }
+
         var situation = await TicketSituationAsync(db, services.GetRequiredService<SettingStore>(), ticketId, withNotes: false, forTriage: true);
-        var outcome = await RunAsync(db, services, new Call(AiAction.Triage, situation, null, ticketId, null, userId, null, address));
+        var outcome = await RunAsync(db, services, new Call(AiAction.Triage, situation, null, ticketId, null, userId, null, address), ct);
         if (!outcome.Ok)
         {
             return outcome.Error!;
         }
 
         var o = outcome.Result!.Value;
-        var ticket = await db.Ticket.FirstAsync(t => t.Id == ticketId);
+        var ticket = await db.Ticket.FirstOrDefaultAsync(t => t.Id == ticketId, ct);
+        if (ticket is null)
+        {
+            return "Das Ticket gibt es nicht mehr.";
+        }
+
+        await db.Entry(ticket).ReloadAsync(ct);
         var run = outcome.Run;
         var changes = new List<string>();
+        if (ticket.Status is TicketStatus.Resolved or TicketStatus.Closed)
+        {
+            Warn(run, "Das Ticket ist inzwischen gelöst oder geschlossen: nichts geändert.");
+            await db.SaveChangesAsync(ct);
+            return "Das Ticket ist inzwischen gelöst oder geschlossen. Die KI hat nichts geändert.";
+        }
 
         // The boundary is here: only ids of the lists, only the four priorities. Anything else is dropped with a warning.
         var categoryId = o.Long("categoryId");
@@ -380,10 +432,35 @@ public static class AiLogic
             teamId = null;
         }
 
+        // Department and team are one place: a team alone means its department.
+        if (teamId is { } alone && departmentId is null)
+        {
+            departmentId = await db.Team.Where(x => x.Id == alone).Select(x => (long?)x.DepartmentId).FirstOrDefaultAsync(ct);
+        }
+
+        // What a person changed while the model was thinking counts more than its answer.
+        if (categoryId is not null && ticket.CategoryId != seen.CategoryId)
+        {
+            Warn(run, "Die Kategorie wurde inzwischen von Hand geändert: bleibt.");
+            categoryId = null;
+        }
+
+        if (departmentId is not null && (ticket.DepartmentId != seen.DepartmentId || ticket.TeamId != seen.TeamId))
+        {
+            Warn(run, "Das Ticket wurde inzwischen verschoben: Abteilung und Team bleiben.");
+            (departmentId, teamId) = (null, null);
+        }
+
         var priority = Enum.TryParse<TicketPriority>(o.Text("priority"), ignoreCase: true, out var p) && Enum.IsDefined(p) ? p : (TicketPriority?)null;
         if (priority is null)
         {
             Warn(run, $"Priorität „{o.Text("priority")}“ gibt es nicht: ignoriert.");
+        }
+
+        if (priority is not null && ticket.Priority != seen.Priority)
+        {
+            Warn(run, "Die Priorität wurde inzwischen von Hand geändert: bleibt.");
+            priority = null;
         }
 
         void Change(string field, string? oldValue, string? newValue, string text)
@@ -426,6 +503,17 @@ public static class AiLogic
             ticket.TeamId = teamId;
         }
 
+        if (ticket.DepartmentId != seen.DepartmentId || ticket.TeamId != seen.TeamId)
+        {
+            if (ticket.AssigneeUserId is { } assignee && !await TicketLogic.WorksThereAsync(db, assignee, ticket.DepartmentId, ticket.TeamId))
+            {
+                Change(nameof(Ticket.AssigneeUserId), Str(assignee), null, "Zuweisung");
+                ticket.AssigneeUserId = null;
+            }
+
+            Services.Mail.MailQueue.Add(db, MailKind.TeamMoved, ticketId);
+        }
+
         Steps(run).Add(new AiRunStep { Kind = AiStepKind.Action, Number = Steps(run).Count + 1, OccurredDate = DateTime.UtcNow, Text = changes.Count == 0 ? "Nichts geändert." : "Geändert: " + string.Join(", ", changes) });
         await db.SaveChangesAsync();
         var reason = o.Text("reason");
@@ -438,13 +526,18 @@ public static class AiLogic
     }
 
     /// <summary>The automatic first answer of a new ticket (only when the form asks for it and the AI is sure). Marked as AI, undoable.</summary>
-    internal static async Task AutoReplyInternalAsync(MtDbContext db, IServiceProvider services, long ticketId)
+    internal static async Task<string> AutoReplyInternalAsync(MtDbContext db, IServiceProvider services, long ticketId, CancellationToken ct = default)
     {
+        if (await WhyNoAutoReplyAsync(db, ticketId) is { } reason)
+        {
+            return reason;
+        }
+
         var situation = await TicketSituationAsync(db, services.GetRequiredService<SettingStore>(), ticketId, withNotes: false, forTriage: false);
-        var outcome = await RunAsync(db, services, new Call(AiAction.AutoReply, situation, null, ticketId, null, null, null, "system"));
+        var outcome = await RunAsync(db, services, new Call(AiAction.AutoReply, situation, null, ticketId, null, null, null, null), ct);
         if (!outcome.Ok)
         {
-            return;
+            return outcome.Error!;
         }
 
         var o = outcome.Result!.Value;
@@ -453,13 +546,30 @@ public static class AiLogic
         {
             Warn(outcome.Run, "Die KI war sich nicht sicher und hat nichts gesendet. " + o.Text("reason"));
             await db.SaveChangesAsync();
-            return;
+            return "Die KI war sich nicht sicher und hat nichts gesendet.";
         }
 
         if (HtmlSafe.ContainsScript(raw) || HtmlSafe.Clean(raw) is not { Length: > 0 } html)
         {
-            await RejectAsync(db, outcome.Run, "Die Antwort der KI enthielt ein Skript oder war leer und wurde verworfen.");
-            return;
+            const string bad = "Die Antwort der KI enthielt ein Skript oder war leer und wurde verworfen.";
+            await RejectAsync(db, outcome.Run, bad);
+            return bad;
+        }
+
+        // Nobody reads this before it is sent, and the visitor wrote what the model read: no address may get into a mail of the company this way.
+        html = StripLinks(html);
+        if (System.Text.RegularExpressions.Regex.IsMatch(HtmlSafe.ToText(html), @"https?://|\bwww\.", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+        {
+            const string link = "Die Antwort der KI enthielt eine Internetadresse und wurde nicht gesendet.";
+            await RejectAsync(db, outcome.Run, link);
+            return link;
+        }
+
+        if (await WhyNoAutoReplyAsync(db, ticketId) is { } meanwhile)
+        {
+            Warn(outcome.Run, meanwhile);
+            await db.SaveChangesAsync();
+            return meanwhile;
         }
 
         var message = new TicketMessage
@@ -475,6 +585,18 @@ public static class AiLogic
         await db.SaveChangesAsync();
         db.AiJournalEntry.Add(new AiJournalEntry { AiRunId = outcome.Run.Id, EntityType = nameof(TicketMessage), EntityId = message.Id, Field = "Created", NewValue = "1" });
         await db.SaveChangesAsync();
+        return "Die Antwort ist gesendet.";
+    }
+
+    /// <summary>The first answer is only for a new request nobody answered yet; otherwise the reason why there is none.</summary>
+    private static async Task<string?> WhyNoAutoReplyAsync(MtDbContext db, long ticketId)
+    {
+        var t = await db.Ticket.AsNoTracking().Where(x => x.Id == ticketId)
+            .Select(x => new { x.Status, x.FirstResponseDate, Answered = x.Messages.Any(m => m.Kind == MessageKind.Reply || m.Kind == MessageKind.Ai) }).FirstOrDefaultAsync();
+        return t is null ? "Das Ticket gibt es nicht mehr."
+            : t.Status is TicketStatus.Resolved or TicketStatus.Closed ? "Das Ticket ist schon gelöst oder geschlossen: keine automatische Antwort."
+            : t.Answered || t.FirstResponseDate is not null ? "Das Ticket ist schon beantwortet: keine automatische Antwort."
+            : null;
     }
 
     // ================================================================================================ the assistant of a public form
@@ -485,7 +607,7 @@ public static class AiLogic
     /// The AI step of a published form. It sees only what the visitor entered in this form (no customer data: there is no field to name one),
     /// with personal data masked unless the administrator allowed it, and its answer is cleaned before anybody sees it.
     /// </summary>
-    internal static async Task<Assist> AssistAsync(MtDbContext db, IServiceProvider services, long formId, FormDefinition definition, FormStep step, FormAnswers answers, FormLists lists, string? address)
+    internal static async Task<Assist> AssistAsync(MtDbContext db, IServiceProvider services, long formId, FormDefinition definition, FormStep step, FormAnswers answers, FormLists lists, string? address, string? accountName = null)
     {
         var store = services.GetRequiredService<SettingStore>();
         var settings = store.Get<AiSettings>(SettingStore.Ai);
@@ -494,14 +616,16 @@ public static class AiLogic
             return new Assist(null, null, false, "Der KI-Assistent ist ausgeschaltet.");
         }
 
-        var personal = definition.Questions.Where(q => q.MapTo is "requester.name" or "requester.company").Select(q => answers.Get(q.Key!)).ToList();
+        var personal = definition.Questions.Where(q => q.MapTo == "requester.name").SelectMany(q => Pii.PersonNames(answers.Get(q.Key!)))
+            .Concat(definition.Questions.Where(q => q.MapTo == "requester.company").Select(q => answers.Get(q.Key!)))
+            .Concat(Pii.PersonNames(accountName)).ToList();
         var sb = new StringBuilder();
         sb.AppendLine($"Formular: {definition.Title}");
         sb.AppendLine("Angaben des Besuchers:");
         foreach (var block in definition.Questions)
         {
             var value = FormEngine.Display(block, answers.Get(block.Key!), lists);
-            if (value.Length == 0 || block.Type == BlockTypes.Customer || block.MapTo is "requester.email" or "requester.phone" or "requester.name")
+            if (value.Length == 0 || block.Type == BlockTypes.Customer || block.Visibility == Visibilities.Staff || block.MapTo is "requester.email" or "requester.phone" or "requester.name")
             {
                 continue;
             }
@@ -596,8 +720,9 @@ public static class AiLogic
 
         var runId = open[0].AiRunId;
         var keys = open.Select(j => j.EntityType + ":" + j.EntityId).Distinct().ToList();
+        var ids = open.Select(j => j.EntityId).Distinct().ToList();
         var newer = await db.AiJournalEntry.AsNoTracking()
-            .Where(j => j.AiRunId > runId && j.RevertedDate == null)
+            .Where(j => ids.Contains(j.EntityId) && j.AiRunId > runId && j.RevertedDate == null)
             .Select(j => new { j.AiRunId, Key = j.EntityType + ":" + j.EntityId })
             .ToListAsync();
         return newer.Where(n => keys.Contains(n.Key)).OrderByDescending(n => n.AiRunId).Select(n => (long?)n.AiRunId).FirstOrDefault();
@@ -618,10 +743,19 @@ public static class AiLogic
             throw new BizException($"Ein neuerer Lauf (#{blocker}) hat dieselben Daten geändert. Mach zuerst ihn rückgängig.");
         }
 
+        // Department and team go back together or not at all: a team of another department would hide the ticket from everybody.
+        var place = journal.Where(j => j.EntityType == nameof(Ticket) && (j.Field is nameof(Ticket.DepartmentId) or nameof(Ticket.TeamId))).ToList();
+        var moved = false;
+        foreach (var entry in place)
+        {
+            moved |= !await biz.Db.Ticket.AnyAsync(t => t.Id == entry.EntityId
+                && (entry.Field == nameof(Ticket.DepartmentId) ? t.DepartmentId == Long(entry.NewValue) : t.TeamId == Long(entry.NewValue)));
+        }
+
         var skipped = 0;
         foreach (var entry in journal)
         {
-            var done = entry.EntityType switch
+            var done = !(moved && (entry.Field is nameof(Ticket.DepartmentId) or nameof(Ticket.TeamId) or nameof(Ticket.AssigneeUserId))) && entry.EntityType switch
             {
                 nameof(Ticket) => await RevertTicketAsync(biz.Db, entry),
                 nameof(TicketMessage) => await RevertMessageAsync(biz.Db, entry),
@@ -664,6 +798,10 @@ public static class AiLogic
             case nameof(Ticket.TeamId) when Str(ticket.TeamId) == entry.NewValue:
                 ticket.TeamId = Long(entry.OldValue);
                 return true;
+            case nameof(Ticket.AssigneeUserId) when Str(ticket.AssigneeUserId) == entry.NewValue:
+                var before = Long(entry.OldValue);
+                ticket.AssigneeUserId = await db.User.AnyAsync(u => u.Id == before && u.IsActive && u.Role != UserRole.Requester) ? before : null;
+                return true;
             case nameof(Ticket.Priority) when ticket.Priority.ToString() == entry.NewValue && Enum.TryParse<TicketPriority>(entry.OldValue, out var p):
                 ticket.Priority = p;
                 return true;
@@ -704,10 +842,7 @@ public static class AiLogic
     }
 
     private static async Task<string> AutoReplyAndSayAsync(Biz biz, long ticketId)
-    {
-        await AutoReplyInternalAsync(biz.Db, biz.Services, ticketId);
-        return "Neuer Lauf gestartet.";
-    }
+        => await AutoReplyInternalAsync(biz.Db, biz.Services, ticketId);
 
     public sealed record Usage(int TodayTokens, int MonthTokens, int TodayRuns, int MonthRuns);
 

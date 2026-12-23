@@ -362,11 +362,13 @@ public static class TicketLogic
         await AddSystemAsync(biz.Db, ticket.Id, $"{biz.User.Name}: " + string.Join("; ", changes) + ".");
     }
 
+    internal static Task<bool> WorksThereAsync(MtDbContext db, long userId, long? departmentId, long? teamId)
+        => db.TeamMember.AnyAsync(m => m.UserId == userId && (m.TeamId == teamId || m.Team!.DepartmentId == departmentId));
+
     /// <summary>After a move: the person the ticket was assigned to keeps it only when they are in the new place.</summary>
     private static async Task ReleaseAsync(Biz biz, Ticket ticket, Names names, List<string> changes)
     {
-        if (ticket.AssigneeUserId is { } assignee
-            && !await biz.Db.TeamMember.AnyAsync(m => m.UserId == assignee && (m.TeamId == ticket.TeamId || m.Team!.DepartmentId == ticket.DepartmentId)))
+        if (ticket.AssigneeUserId is { } assignee && !await WorksThereAsync(biz.Db, assignee, ticket.DepartmentId, ticket.TeamId))
         {
             changes.Add($"Zuweisung an {names.User(assignee)} aufgehoben");
             ticket.AssigneeUserId = null;

@@ -382,8 +382,10 @@ app.MapPost("/api/tickets/{id:long}/ai/instruction", async (long id, string acti
     return Results.Ok(new { text = await AiLogic.FullInstructionAsync(biz, a, id) });
 });
 
-app.MapGet("/api/admin/ai/models", async (long? id, AiProvider provider, string? baseUrl, HttpContext http, Biz biz) =>
+app.MapPost("/api/admin/ai/models", async (long? id, AiProvider provider, string? baseUrl, HttpContext http, IAntiforgery antiforgery, Biz biz) =>
 {
+    // A POST with the token of the page: a link from elsewhere must not make the server call an address with a key.
+    await antiforgery.ValidateRequestAsync(http);
     // The key typed into the page comes as a header (never in the address of a request).
     var key = http.Request.Headers["X-Ai-Key"].ToString();
     var (models, error) = await AiProfileLogic.LoadModelsAsync(biz, id, provider, baseUrl, key);

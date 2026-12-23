@@ -82,13 +82,23 @@ public static partial class Pii
         var masked = EmailRegex().Replace(text, "[E-Mail]");
         masked = IbanRegex().Replace(masked, "[IBAN]");
         masked = PhoneRegex().Replace(masked, "[Telefon]");
-        foreach (var name in (names ?? []).Where(n => !string.IsNullOrWhiteSpace(n) && n.Trim().Length > 2))
+        foreach (var name in (names ?? []).Where(n => !string.IsNullOrWhiteSpace(n) && n.Trim().Length > 2).Select(n => n.Trim()).Distinct().OrderByDescending(n => n.Length))
         {
-            masked = masked.Replace(name.Trim(), "[Name]", StringComparison.OrdinalIgnoreCase);
+            masked = Regex.Replace(masked, $@"(?<!\w){Regex.Escape(name)}s?(?!\w)", "[Name]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         }
 
         return masked;
     }
+
+    /// <summary>The name of a person as it may stand in a text: in full, and first and last name alone ("Hallo Herr Muster", "Gruß, Erika").</summary>
+    public static IEnumerable<string> PersonNames(string? name)
+    {
+        var full = (name ?? "").Trim();
+        return full.Split([' ', ',', '.', '-'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(p => p.Length > 2 && !Titles.Contains(p)).Prepend(full).Where(p => p.Length > 0);
+    }
+
+    private static readonly HashSet<string> Titles = new(StringComparer.OrdinalIgnoreCase) { "Herr", "Frau", "Prof", "Dipl", "Ing", "von", "der", "den", "dem", "van", "und" };
 
     [GeneratedRegex(@"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")]
     private static partial Regex EmailRegex();

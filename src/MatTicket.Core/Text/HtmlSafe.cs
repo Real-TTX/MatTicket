@@ -112,7 +112,8 @@ public static partial class HtmlSafe
 
     private static bool IsBlank(string html) => ToText(html).Trim().Length == 0 && !html.Contains("<hr", StringComparison.OrdinalIgnoreCase);
 
-    [GeneratedRegex(@"<\s*script|\son[a-z]+\s*=|javascript\s*:|vbscript\s*:|data\s*:\s*text/html|<\s*iframe|<\s*object|<\s*embed", RegexOptions.IgnoreCase)]
+    // Only inside a tag: "die Einstellung onclick = aus" in a text is no script.
+    [GeneratedRegex(@"<\s*(?:script|iframe|object|embed)|<[a-z][^>]*(?:\son[a-z]+\s*=|javascript\s*:|vbscript\s*:|data\s*:\s*text/html)", RegexOptions.IgnoreCase)]
     private static partial Regex ScriptRegex();
 
     [GeneratedRegex(@"</(p|div|h[1-6]|blockquote|pre|tr|table|ul|ol)\s*>", RegexOptions.IgnoreCase)]

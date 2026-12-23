@@ -33,7 +33,7 @@ public static class ChatCompletionsClient
         try
         {
             // AI completions routinely exceed a short timeout, and a reasoning model writing a whole page thinks first.
-            client.Timeout = TimeSpan.FromSeconds(280);
+            client.Timeout = Timeout.InfiniteTimeSpan; // the caller sets the deadline (the setting "Zeitlimit")
             for (var attempt = 0; attempt < 9; attempt++)
             {
                 var payload = new JsonObject
@@ -46,7 +46,7 @@ public static class ChatCompletionsClient
                 if (useJson) payload["response_format"] = new JsonObject { ["type"] = "json_object" };
 
                 using var httpReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/chat/completions");
-                httpReq.Headers.Add("Authorization", $"Bearer {apiKey}");
+                if (!string.IsNullOrEmpty(apiKey)) httpReq.Headers.Add("Authorization", $"Bearer {apiKey}");
                 httpReq.Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json");
 
                 HttpResponseMessage resp;
@@ -101,7 +101,7 @@ public static class ChatCompletionsClient
                 var text = ContentText(choice.GetProperty("message"));
                 var finish = choice.TryGetProperty("finish_reason", out var fr) && fr.ValueKind == JsonValueKind.String ? fr.GetString() : null;
                 int prompt = 0, completion = 0;
-                if (root.TryGetProperty("usage", out var usage))
+                if (root.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
                 {
                     if (usage.TryGetProperty("prompt_tokens", out var p) && p.ValueKind == JsonValueKind.Number) prompt = p.GetInt32();
                     if (usage.TryGetProperty("completion_tokens", out var c) && c.ValueKind == JsonValueKind.Number) completion = c.GetInt32();

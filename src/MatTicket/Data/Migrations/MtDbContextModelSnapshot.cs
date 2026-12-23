@@ -17,7 +17,7 @@ namespace MatTicket.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.13")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -120,6 +120,8 @@ namespace MatTicket.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("AiRunId");
+
+                    b.HasIndex("EntityId");
 
                     b.ToTable("AiJournalEntry");
                 });
@@ -757,6 +759,60 @@ namespace MatTicket.Data.Migrations
                     b.ToTable("EntraGroupRole");
                 });
 
+            modelBuilder.Entity("MatTicket.Data.Entities.OutgoingMail", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreateDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("CreateUserId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("LastError")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("NextAttemptDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Recipient")
+                        .HasColumnType("text");
+
+                    b.Property<long>("TicketId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("TicketMessageId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("UpdateDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("UpdateUserId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("NextAttemptDate");
+
+                    b.HasIndex("TicketId");
+
+                    b.HasIndex("TicketMessageId");
+
+                    b.ToTable("OutgoingMail");
+                });
+
             modelBuilder.Entity("MatTicket.Data.Entities.Question", b =>
                 {
                     b.Property<long>("Id")
@@ -1075,6 +1131,13 @@ namespace MatTicket.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<string>("AiWork")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasDefaultValue("None");
+
                     b.Property<string>("AnswersJson")
                         .IsRequired()
                         .HasColumnType("jsonb");
@@ -1159,6 +1222,9 @@ namespace MatTicket.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("SubmissionKey")
+                        .HasColumnType("uuid");
+
                     b.Property<long?>("TeamId")
                         .HasColumnType("bigint");
 
@@ -1196,6 +1262,9 @@ namespace MatTicket.Data.Migrations
                     b.HasIndex("RequesterUserId");
 
                     b.HasIndex("Status");
+
+                    b.HasIndex("SubmissionKey")
+                        .IsUnique();
 
                     b.HasIndex("TeamId");
 
@@ -1728,6 +1797,24 @@ namespace MatTicket.Data.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Company");
+                });
+
+            modelBuilder.Entity("MatTicket.Data.Entities.OutgoingMail", b =>
+                {
+                    b.HasOne("MatTicket.Data.Entities.Ticket", "Ticket")
+                        .WithMany()
+                        .HasForeignKey("TicketId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("MatTicket.Data.Entities.TicketMessage", "TicketMessage")
+                        .WithMany()
+                        .HasForeignKey("TicketMessageId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.Navigation("Ticket");
+
+                    b.Navigation("TicketMessage");
                 });
 
             modelBuilder.Entity("MatTicket.Data.Entities.Question", b =>

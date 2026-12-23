@@ -41,7 +41,9 @@
         var query = '?provider=' + encodeURIComponent(provider()) + (id ? '&id=' + encodeURIComponent(id) : '') + (url && url.value ? '&baseUrl=' + encodeURIComponent(url.value) : '');
         load.disabled = true;
         if (info) { info.textContent = 'Frage den Anbieter …'; }
-        fetch('/api/admin/ai/models' + query, { credentials: 'same-origin', headers: key && key.value ? { 'X-Ai-Key': key.value } : {} })
+        var headers = { 'RequestVerificationToken': window.MtHttp.csrf() };
+        if (key && key.value) { headers['X-Ai-Key'] = key.value; }
+        fetch('/api/admin/ai/models' + query, { method: 'POST', credentials: 'same-origin', headers: headers })
           .then(function (r) { if (!r.ok) { throw new Error('HTTP ' + r.status); } return r.json(); })
           .then(function (data) {
             if (data.error) { if (info) { info.textContent = data.error; } toast(data.error); return; }

@@ -197,10 +197,13 @@ public static class AiProfileLogic
                 : ([.. models.Select(m => new ChatCompletionsClient.ModelInfo(m.Slug, m.Name, false))], null);
         }
 
+        // The stored key goes only to the address it was stored for; another address needs its own key.
+        var address = string.IsNullOrWhiteSpace(baseUrl) ? profile?.BaseUrl ?? "" : baseUrl.Trim();
+        var same = profile is not null && string.Equals(address.TrimEnd('/'), profile.BaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
         var key = !string.IsNullOrWhiteSpace(typedKey) ? typedKey.Trim()
-            : profile is null ? "" : await biz.Service<AiSecretStore>().LoadAsync(profile.SecretToken, AiSecretStore.ApiKey) ?? "";
+            : same ? await biz.Service<AiSecretStore>().LoadAsync(profile!.SecretToken, AiSecretStore.ApiKey) ?? "" : "";
         var client = biz.Service<IHttpClientFactory>().CreateClient("ai");
-        return await ChatCompletionsClient.ListModelsAsync(client, baseUrl ?? profile?.BaseUrl ?? "", key);
+        return await ChatCompletionsClient.ListModelsAsync(client, address, key);
     }
 
     // ------------------------------------------------------------------------------------------------ ChatGPT sign-in of a profile

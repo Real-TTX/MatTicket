@@ -55,6 +55,15 @@ public enum AiAction
     Test,
 }
 
+/// <summary>The work of the AI on a new ticket of a form.</summary>
+[Flags]
+public enum AiWork
+{
+    None = 0,
+    Triage = 1,
+    AutoReply = 2,
+}
+
 /// <summary>How a run ended. Running only while it runs.</summary>
 public enum AiRunStatus
 {

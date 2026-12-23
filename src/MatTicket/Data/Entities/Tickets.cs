@@ -130,6 +130,9 @@ public class Ticket : AuditedEntity, ISoftDeletable
     /// <summary>The run of the form that made this ticket: sending the same page twice gives the same ticket.</summary>
     public Guid? SubmissionKey { get; set; }
 
+    /// <summary>What the AI still has to do with this new ticket; empty when it is done (or was never asked).</summary>
+    public AiWork AiWork { get; set; }
+
     public DateTime? DueDate { get; set; }
 
     public DateTime? FirstResponseDate { get; set; }
