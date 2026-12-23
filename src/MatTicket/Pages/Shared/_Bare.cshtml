@@ -21,7 +21,7 @@
     }
     @if (TempData["Error"] is string error)
     {
-        <div data-toast="@error" data-tone="error" hidden></div>
+        <div data-toast="@error" data-tone="danger" hidden></div>
     }
     <script src="~/ui/matui.js?v=@Sprite.Hash"></script>
     <script src="~/js/app.js" asp-append-version="true"></script>

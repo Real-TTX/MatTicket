@@ -77,7 +77,7 @@
 
                 @if (t.Status != TicketStatus.Closed || Model.ReplyError is not null)
                 {
-                    <form class="mat-form mt-composer" method="post" asp-page-handler="Reply" asp-route-id="@t.Id" novalidate data-composer>
+                    <form class="mat-form mt-composer" method="post" asp-page-handler="Reply" asp-route-id="@t.Id" novalidate data-composer="@t.Messages.Count">
                         <input type="hidden" name="AiRunId" value="@Model.AiRunId" data-ai-run />
                         <fieldset class="mat-field mat-fieldset">
                             <legend class="mat-sr-only">Art der Nachricht</legend>

@@ -61,6 +61,11 @@
         else
         {
             <h2 class="mt-pf__title">@step.Title</h2>
+            @foreach (var b in step.Blocks.Where(Model.Form.Visible))
+            {
+                if (b.Type == BlockTypes.RichText) { <div class="mt-richtext">@Html.Raw(b.Html)</div> }
+                if (b.Type == BlockTypes.Divider) { <hr class="mt-pf__divider" /> }
+            }
             <div class="mt-richtext">@Html.Raw(step.DoneHtml ?? "<p>Vielen Dank!</p>")</div>
         }
         <a class="mat-btn mat-btn--ghost" href="/@Model.Slug@(Model.Form.Preview ? "?preview=1" : "")">@Ui.Icon("refresh")<span>Neu beginnen</span></a>
@@ -172,7 +177,7 @@ else if (viewer.IsStaff && isStart && !Model.Form.Preview)
                 case BlockTypes.Customer:
                     <div class="@cls">
                         <label class="mat-label" for="@id">@b.Label @if (b.Required) { <span class="mat-req" aria-hidden="true">*</span> }</label>
-                        <div class="mat-picker" data-picker="select" data-search @(b.Required ? "" : "data-clearable") data-placeholder="Kunde suchen">
+                        <div class="mat-picker" data-picker="select" data-search data-source-url="/api/crm/companies" @(b.Required ? "" : "data-clearable") data-placeholder="Kunde suchen">
                             <input class="mat-picker__input" id="@id" name="@name" value="@value" required="@b.Required" aria-describedby="@id-error" />
                             <div class="mat-picker__options" hidden>
                                 @foreach (var o in FormEngine.OptionsOf(b, lists))
@@ -216,13 +221,14 @@ else if (viewer.IsStaff && isStart && !Model.Form.Preview)
 
     @if (step.Kind == StepKinds.Ai)
     {
-        <div class="mat-alert mat-alert--info mt-pf__ai @(Model.Session.AiHtml is null ? "is-busy" : "")" data-assist="/@Model.Slug?handler=Assist@(Model.Form.Preview ? "&preview=1" : "")" aria-live="polite">
+        var aiHtml = Model.Session.AiStep == step.Id ? Model.Session.AiHtml : null;
+        <div class="mat-alert mat-alert--info mt-pf__ai @(aiHtml is null ? "is-busy" : "")" data-assist="/@Model.Slug?handler=Assist@(Model.Form.Preview ? "&preview=1" : "")" aria-live="polite">
             @Ui.Icon("sparkles")
-            <div class="mat-alert__body mt-richtext" data-assist-body>@if (Model.Session.AiHtml is { } html) { @Html.Raw(html) } else { <span>Unser Assistent sieht sich Ihre Angaben an …</span> }</div>
+            <div class="mat-alert__body mt-richtext" data-assist-body>@if (aiHtml is { } html) { @Html.Raw(html) } else { <span>Unser Assistent sieht sich Ihre Angaben an …</span> }</div>
         </div>
         <p class="mat-hint">Die Antwort schreibt eine KI. Sie kann sich irren; im Zweifel hilft Ihnen unser Team.</p>
         <div class="mat-btn-row">
-            <button type="submit" name="action" value="helped" class="mat-btn mat-btn--primary" data-assist-done disabled="@(Model.Session.AiHtml is null)">@Ui.Icon("check")<span>@(step.HelpedText ?? "Das hat geholfen")</span></button>
+            <button type="submit" name="action" value="helped" class="mat-btn mat-btn--primary" data-assist-done disabled="@(aiHtml is null)">@Ui.Icon("check")<span>@(step.HelpedText ?? "Das hat geholfen")</span></button>
             <button type="submit" name="action" value="open" class="mat-btn mat-btn--secondary" formnovalidate>@Ui.Icon("ticket")<span>@(step.NotHelpedText ?? "Weiter zum Ticket")</span></button>
             @if (Model.Session.Path.Count > 0)
             {

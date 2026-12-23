@@ -23,6 +23,8 @@ public sealed class IndexModel(Biz biz) : PageModelBase
         Forms = await PortalLogic.PortalFormsAsync(biz, Viewer);
         Mine = await PortalLogic.MyTicketsAsync(biz);
         ViewData["Title"] = Site.ServiceName;
-        ViewData["Robots"] = "index, follow";
+
+        // A search engine that reads this page would find the forms that are not meant to be found.
+        ViewData["Robots"] = Forms.All(f => f.Form.Indexable && f.Form.Access == FormAccess.Public) ? "index, follow" : "noindex, nofollow";
     }
 }

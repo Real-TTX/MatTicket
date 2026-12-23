@@ -90,8 +90,9 @@ public sealed class FormModel(Biz biz, AiRateLimiter limiter) : PageModelBase
             return RedirectToPage(new { slug = Slug });
         }
 
+        action = string.IsNullOrEmpty(action) ? "next" : action;
         var current = Form.Definition.Step(session.Step);
-        if (current?.Kind == StepKinds.Ticket && action == "next" && !Form.Preview
+        if (current?.Kind == StepKinds.Ticket && action != "back" && !Form.Preview
             && !limiter.TryTake("form:" + HttpContext.Connection.RemoteIpAddress, 10))
         {
             Session = session;
@@ -100,8 +101,9 @@ public sealed class FormModel(Biz biz, AiRateLimiter limiter) : PageModelBase
             return Page();
         }
 
-        var result = await PortalLogic.PostAsync(biz, Form, session, action ?? "next", name => Request.Form[name].Select(v => v ?? "").ToList(), HttpContext.Connection.RemoteIpAddress?.ToString());
+        var result = await PortalLogic.PostAsync(biz, Form, session, action, name => Request.Form[name].Select(v => v ?? "").ToList(), HttpContext.Connection.RemoteIpAddress?.ToString());
         Session = result.Session;
+        Form = await PortalLogic.WithCustomersAsync(biz, Form, Session.Answers);
         Errors = result.Errors;
         Message = result.Message ?? (result.Errors.TryGetValue("", out var general) ? general : null);
         Finished = result.Finished;
@@ -138,7 +140,8 @@ public sealed class FormModel(Biz biz, AiRateLimiter limiter) : PageModelBase
     {
         if (Preview && !User.IsInRole(nameof(UserRole.Admin)))
         {
-            return Challenge();
+            // Somebody who is signed in already would only be sent back and forth.
+            return User.Identity?.IsAuthenticated == true ? Forbid() : Challenge();
         }
 
         var form = await PortalLogic.LoadAsync(biz, Slug, Preview);

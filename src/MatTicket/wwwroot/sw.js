@@ -17,7 +17,16 @@ var NETWORK_TIMEOUT = 6000;
 self.addEventListener('install', function (event) {
   event.waitUntil(
     caches.open(STATIC)
-      .then(function (cache) { return cache.addAll([OFFLINE, '/favicon.svg', '/logo.svg', '/img/icon-192.png', '/manifest.webmanifest']); })
+      .then(function (cache) {
+        return cache.addAll([OFFLINE, '/favicon.svg', '/logo.svg', '/img/icon-192.png', '/manifest.webmanifest'])
+          // The styles and scripts of the offline page carry a version in their address: take them from the page itself.
+          .then(function () { return cache.match(OFFLINE); })
+          .then(function (page) { return page.text(); })
+          .then(function (html) {
+            var files = (html.match(/(?:href|src)="\/(?:ui|css|js)\/[^"]+"/g) || []).map(function (m) { return m.replace(/^[^"]*"|"$/g, '').replace(/&amp;/g, '&'); });
+            return cache.addAll(files.filter(function (f, i) { return files.indexOf(f) === i; }));
+          });
+      })
       .then(function () { return self.skipWaiting(); })
   );
 });
@@ -25,7 +34,8 @@ self.addEventListener('install', function (event) {
 self.addEventListener('activate', function (event) {
   event.waitUntil(
     caches.keys().then(function (keys) {
-      return Promise.all(keys.filter(function (k) { return k.indexOf('mt-static-') === 0 && k !== STATIC; }).map(function (k) { return caches.delete(k); }));
+      // The kept pages go too: they name the styles and scripts of the old version, which are gone.
+      return Promise.all(keys.filter(function (k) { return k === PAGES || (k.indexOf('mt-static-') === 0 && k !== STATIC); }).map(function (k) { return caches.delete(k); }));
     }).then(function () { return self.clients.claim(); })
   );
 });
@@ -65,26 +75,29 @@ self.addEventListener('fetch', function (event) {
   }
 
   if (request.mode !== 'navigate' || isPrivateOrLive(url)) { return; }
-  event.respondWith(networkFirst(request));
+  event.respondWith(networkFirst(event));
 });
 
 function timeout(ms) {
   return new Promise(function (_, reject) { setTimeout(function () { reject(new Error('timeout')); }, ms); });
 }
 
-function networkFirst(request) {
-  return Promise.race([fetch(request), timeout(NETWORK_TIMEOUT)]).then(function (response) {
+function networkFirst(event) {
+  var request = event.request;
+  var loaded = fetch(request).then(function (response) {
     // Keep a copy of a page that loaded normally (not a redirect to the sign-in, not an error page).
     if (response.ok && !response.redirected && (response.headers.get('content-type') || '').indexOf('text/html') === 0) {
       var copy = response.clone();
-      caches.open(PAGES).then(function (cache) { return cache.put(request, copy).then(function () { return trim(cache); }); });
+      return caches.open(PAGES).then(function (cache) { return cache.put(request, copy).then(function () { return trim(cache); }); })
+        .catch(function () { /* no room: the page works without a copy */ }).then(function () { return response; });
     }
     return response;
-  }).catch(function () {
-    return caches.open(PAGES).then(function (cache) { return cache.match(request, { ignoreVary: true }); }).then(function (hit) {
-      if (!hit) { return caches.match(OFFLINE); }
-      return markAsCopy(hit);
-    });
+  });
+  // A slow answer still becomes the copy, also when the old copy is shown meanwhile.
+  event.waitUntil(loaded.catch(function () { }));
+  return caches.open(PAGES).then(function (cache) { return cache.match(request, { ignoreVary: true }); }).then(function (hit) {
+    // Only with a copy at hand there is something to show instead of waiting.
+    return (hit ? Promise.race([loaded, timeout(NETWORK_TIMEOUT)]) : loaded).catch(function () { return hit ? markAsCopy(hit) : caches.match(OFFLINE); });
   });
 }
 

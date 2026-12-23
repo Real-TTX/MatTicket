@@ -8,7 +8,8 @@ using Microsoft.EntityFrameworkCore;
 namespace MatTicket.Logic;
 
 /// <summary>One answer of a form as it is kept on the ticket: what was asked, the key, and the value as the customer saw it.</summary>
-public sealed record TicketAnswer(string Label, string Key, string Value);
+/// <summary><paramref name="Internal"/>: a block only service staff see; the customer (and an automatic answer to them) never gets it.</summary>
+public sealed record TicketAnswer(string Label, string Key, string Value, bool Internal = false);
 
 /// <summary>
 /// Tickets: who sees which, creating, changing, moving between departments and teams, answering. Administrators see every ticket; an agent

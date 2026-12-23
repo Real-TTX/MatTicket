@@ -264,12 +264,17 @@ public sealed class SwitchTagHelper : FieldTagHelper
 [HtmlTargetElement("mt-radios")]
 public sealed class RadiosTagHelper : FieldTagHelper
 {
+    // The label names the whole group, not one input.
+    protected override bool LabelFirst => false;
+
     public IEnumerable<SelectListItem> Items { get; set; } = [];
 
     protected override string Control(string id, TagHelperAttributeList attributes)
     {
         var current = ValueText();
-        var sb = new StringBuilder("<div class=\"mat-checks mat-checks--inline\" role=\"radiogroup\">");
+        var label = Label ?? For?.Metadata.DisplayName ?? FieldName;
+        var sb = new StringBuilder($"<span class=\"mat-label\" id=\"{id}-label\">{WebUtility.HtmlEncode(label)}{(IsRequired ? " <span class=\"mat-req\" aria-hidden=\"true\">*</span>" : "")}</span>")
+            .Append($"<div class=\"mat-checks mat-checks--inline\" role=\"radiogroup\" id=\"{id}\" tabindex=\"-1\" aria-labelledby=\"{id}-label\" aria-describedby=\"{id}-hint {id}-error\">");
         var i = 0;
         foreach (var item in Items)
         {

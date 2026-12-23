@@ -40,11 +40,22 @@
   function clearKeptPages() {
     if (sw && sw.controller) { sw.controller.postMessage({ type: 'clear-pages' }); }
     if (window.caches) { caches.delete('mt-pages').catch(function () { }); }
+  }
+  function clearDrafts() {
     try { Object.keys(localStorage).filter(function (k) { return k.indexOf('mt-draft:') === 0; }).forEach(function (k) { localStorage.removeItem(k); }); } catch (e) { /* ignore */ }
   }
   if (root.hasAttribute('data-clear-kept')) { clearKeptPages(); }
+  // Somebody else signed in without the sign-in page (Microsoft): nothing of the person before stays on the device.
+  var userId = root.getAttribute('data-user');
+  if (userId) {
+    try {
+      var before = localStorage.getItem('mt-user');
+      if (before && before !== userId) { clearKeptPages(); clearDrafts(); }
+      localStorage.setItem('mt-user', userId);
+    } catch (e) { /* storage is blocked */ }
+  }
   doc.addEventListener('submit', function (e) {
-    if (e.target && e.target.getAttribute && /\/Account\/Logout$/i.test(e.target.getAttribute('action') || '')) { clearKeptPages(); }
+    if (e.target && e.target.getAttribute && /\/Account\/Logout$/i.test(e.target.getAttribute('action') || '')) { clearKeptPages(); clearDrafts(); }
   }, true);
 
   // ================================================================================================ without a connection
@@ -53,6 +64,9 @@
   var copyFrom = root.getAttribute('data-offline-copy');
   var retryTimer = null;
   var retryDelay = 3000;
+  var formal = root.hasAttribute('data-formal'); // pages for customers say "Sie"
+  var typed = false;
+  doc.addEventListener('input', function () { typed = true; }, true);
 
   function setOffline(offline) {
     root.classList.toggle('is-offline', offline);
@@ -67,7 +81,13 @@
     clearTimeout(retryTimer);
     retryDelay = 3000;
     setOffline(false);
-    // A copy that was shown without a connection is replaced by the real page: nothing stale stays on the screen.
+    // A copy that was shown without a connection is replaced by the real page: nothing stale stays on the screen. Unless something was typed.
+    if (copyFrom !== null && typed) {
+      copyFrom = null;
+      setOffline(false);
+      toast(formal ? 'Die Verbindung ist wieder da. Ihre Eingaben stehen noch hier.' : 'Die Verbindung ist wieder da. Deine Eingaben stehen noch hier.', 'success');
+      return;
+    }
     if (copyFrom !== null || $('[data-offline-page]')) { location.reload(); return; }
     toast('Die Verbindung ist wieder da.', 'success');
   }
@@ -105,7 +125,7 @@
     var text = $('[data-offline-text]');
     var when = copyFrom ? new Date(copyFrom) : null;
     if (text && when && !isNaN(when)) {
-      text.textContent = 'Du siehst den Stand vom ' + when.toLocaleDateString('de-DE') + ', ' + when.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + ' Uhr. Speichern ist möglich, sobald die Verbindung zurück ist.';
+      text.textContent = (formal ? 'Sie sehen den Stand' : 'Du siehst den Stand') + ' vom ' + when.toLocaleDateString('de-DE') + ', ' + when.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + ' Uhr. Speichern ist möglich, sobald die Verbindung zurück ist.';
     }
     setOffline(true);
     scheduleRetry();
@@ -122,7 +142,7 @@
     if (!navigator.onLine || root.classList.contains('is-offline')) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      toast('Keine Verbindung: Es wurde nichts gespeichert. Deine Eingaben bleiben auf der Seite.', 'warning');
+      toast('Keine Verbindung: Es wurde nichts gespeichert. ' + (formal ? 'Ihre' : 'Deine') + ' Eingaben bleiben auf der Seite.', 'warning');
       scheduleRetry();
     }
   }, true);
@@ -179,10 +199,13 @@
     });
     box.insertBefore(bar, box.firstChild);
     if (value && value.value && !area.innerHTML.trim()) { area.innerHTML = value.value; }
+    var last = area.innerHTML;
     var sync = function () {
       if (!value) { return; }
       var text = area.textContent.replace(/\s+/g, '');
       value.value = text.length === 0 && !area.querySelector('hr') ? '' : area.innerHTML;
+      if (area.innerHTML === last) { return; }
+      last = area.innerHTML;
       box.dispatchEvent(new CustomEvent('mt:rte-change', { bubbles: true, detail: { html: value.value } }));
     };
     bar.addEventListener('mousedown', function (e) { if (e.target.closest('[data-cmd]')) { e.preventDefault(); } });
@@ -204,7 +227,16 @@
         return;
       }
       var parts = cmd.split(':');
-      doc.execCommand(parts[0], false, parts[1] ? '<' + parts[1] + '>' : null);
+      var tag = parts[1];
+      var node = window.getSelection().anchorNode;
+      var inside = tag && node && (node.nodeType === 1 ? node : node.parentElement).closest(tag);
+      if (inside && area.contains(inside)) {
+        // Pressed once more: back to normal text.
+        if (tag === 'blockquote') { doc.execCommand('outdent', false, null); } else { doc.execCommand('formatBlock', false, '<p>'); }
+      } else {
+        doc.execCommand(parts[0], false, tag ? '<' + tag + '>' : null);
+        if (cmd === 'removeFormat') { doc.execCommand('formatBlock', false, '<p>'); }
+      }
       sync();
     });
     area.addEventListener('input', sync);
@@ -223,6 +255,32 @@
 
   $$('[data-rte]').forEach(attachRte);
   window.MtRte = { attach: attachRte };
+
+  // A half-written reply is kept on the device until it is sent: the other forms of the page (status, team …) load the page again.
+  $$('form[data-composer]').forEach(function (form) {
+    var box = $('[data-rte]', form);
+    if (!box || !box.mtSet || !userId) { return; }
+    var key = 'mt-draft:' + userId + ':' + location.pathname + location.search;
+    var count = Number(form.getAttribute('data-composer'));
+    var read = function () { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { return null; } };
+    var write = function (draft) { try { if (draft && draft.html) { localStorage.setItem(key, JSON.stringify(draft)); } else { localStorage.removeItem(key); } } catch (e) { /* full or blocked */ } };
+    var now = function () { var kind = form.querySelector('input[name="Kind"]:checked'); return { html: box.mtGet(), kind: kind ? kind.value : 'reply' }; };
+    var draft = read();
+    if (draft && draft.sent !== undefined && count > draft.sent) {
+      write(null);
+    } else if (draft && !box.mtGet()) {
+      // The text is only what this person typed here; the editor and the server clean it like everything else.
+      var safe = new DOMParser().parseFromString(draft.html, 'text/html');
+      safe.querySelectorAll('script,style,iframe,object,embed,img,svg').forEach(function (n) { n.remove(); });
+      safe.querySelectorAll('*').forEach(function (n) { Array.prototype.slice.call(n.attributes).forEach(function (a) { if (a.name !== 'href' || !/^(https?:|mailto:|tel:)/i.test(a.value)) { n.removeAttribute(a.name); } }); });
+      box.mtSet(safe.body.innerHTML);
+      var kind = form.querySelector('input[name="Kind"][value="' + (draft.kind === 'note' ? 'note' : 'reply') + '"]');
+      if (kind) { kind.checked = true; }
+    }
+    box.addEventListener('mt:rte-change', function () { write(now()); });
+    form.addEventListener('change', function () { write(now()); });
+    form.addEventListener('submit', function () { var d = now(); d.sent = count; write(d); });
+  });
 
   // ================================================================================================ the AI on a ticket
 
@@ -248,7 +306,15 @@
     var noteBox = form && $('[data-ai-note]', form);
     var noteText = form && $('[data-ai-note-text]', form);
     var run = form && $('[data-ai-run]', form);
-    if (box) { box.classList.add('is-busy'); }
+    if (box && box.mtGet && box.mtGet() && !b.mtSure) {
+      Promise.resolve(window.MatUi.confirm('Der Vorschlag ersetzt den Text, den du geschrieben hast.', { ok: 'Ersetzen' })).then(function (ok) {
+        if (ok) { b.mtSure = true; b.click(); }
+      });
+      return;
+    }
+    b.mtSure = false;
+    var area = box && $('[data-rte-area]', box);
+    if (box) { box.classList.add('is-busy'); area.setAttribute('contenteditable', 'false'); }
     b.disabled = true;
     var label = b.querySelector('span');
     var old = label ? label.textContent : '';
@@ -266,7 +332,7 @@
     }).catch(function () {
       toast('Die KI ist gerade nicht erreichbar.', 'danger');
     }).then(function () {
-      if (box) { box.classList.remove('is-busy'); }
+      if (box) { box.classList.remove('is-busy'); area.setAttribute('contenteditable', 'true'); }
       b.disabled = false;
       if (label) { label.textContent = old; }
     });

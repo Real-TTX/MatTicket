@@ -9,7 +9,7 @@ namespace MatTicket.Pages.Portal;
 /// "Problem gelöst". The secret link is the only key; it is never listed anywhere.
 /// </summary>
 [AllowAnonymous]
-public sealed class StatusModel(Biz biz) : PageModelBase
+public sealed class StatusModel(Biz biz, Services.Ai.AiRateLimiter limiter) : PageModelBase
 {
     [BindProperty(SupportsGet = true)]
     public Guid Token { get; set; }
@@ -25,6 +25,11 @@ public sealed class StatusModel(Biz biz) : PageModelBase
     {
         try
         {
+            if (!limiter.TryTake("reply:" + HttpContext.Connection.RemoteIpAddress, 10))
+            {
+                throw new BizException("Zu viele Nachrichten in kurzer Zeit. Bitte warten Sie eine Minute.");
+            }
+
             await PortalLogic.CustomerReplyAsync(biz, Token, Text ?? "");
             Flash("Ihre Nachricht ist angekommen.");
             return RedirectToPage(new { token = Token.ToString("N") });

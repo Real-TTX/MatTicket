@@ -90,11 +90,23 @@ public static class FormLogic
         return form;
     }
 
-    /// <summary>Saves the flow of the designer: cleaned (safe HTML, known types, limits), then checked. Returns what the check found.</summary>
-    public static async Task<(FormDefinition Definition, FormCheck Check)> SaveDraftAsync(Biz biz, long id, FormDefinition posted)
+    /// <summary>A short mark of a draft: a designer sends it back, so it notices that somebody else saved in between.</summary>
+    public static string DraftStamp(string? draftJson)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(FormDefinition.Parse(draftJson).ToJson())))[..16];
+
+    /// <summary>
+    /// Saves the flow of the designer: cleaned (safe HTML, known types, limits), then checked. Returns what the check found.
+    /// <paramref name="stamp"/> is the draft the designer started from; null overwrites whatever is there.
+    /// </summary>
+    public static async Task<(FormDefinition Definition, FormCheck Check, string Stamp)> SaveDraftAsync(Biz biz, long id, FormDefinition posted, string? stamp = null)
     {
         biz.RequireAdmin();
         var form = await biz.Db.TicketForm.FirstOrDefaultAsync(f => f.Id == id) ?? throw new BizException("Das Formular gibt es nicht mehr.");
+        if (!string.IsNullOrEmpty(stamp) && stamp != DraftStamp(form.DraftJson))
+        {
+            throw new BizException("Der Entwurf wurde inzwischen in einem anderen Fenster geändert.", "stamp");
+        }
+
         var clean = FormEngine.Clean(posted);
         if (string.IsNullOrWhiteSpace(clean.Title))
         {
@@ -103,7 +115,7 @@ public static class FormLogic
 
         form.DraftJson = clean.ToJson();
         await biz.Db.SaveChangesAsync();
-        return (clean, FormEngine.Check(clean));
+        return (clean, FormEngine.Check(clean), DraftStamp(form.DraftJson));
     }
 
     /// <summary>Publishes the draft as a new version: the public address shows it from now on.</summary>
@@ -162,10 +174,12 @@ public static class FormLogic
     {
         biz.RequireAdmin();
         var form = await biz.Db.TicketForm.AsNoTracking().FirstOrDefaultAsync(f => f.Id == id) ?? throw new BizException("Das Formular gibt es nicht mehr.");
-        var slug = form.Slug + "-kopie";
+        // An address has at most 60 characters.
+        var stem = (form.Slug.Length > 50 ? form.Slug[..50] : form.Slug).TrimEnd('-');
+        var slug = stem + "-kopie";
         for (var i = 2; await biz.Db.TicketForm.AnyAsync(f => f.Slug == slug); i++)
         {
-            slug = $"{form.Slug}-kopie-{i}";
+            slug = $"{stem}-kopie-{i}";
         }
 
         var copy = new TicketForm

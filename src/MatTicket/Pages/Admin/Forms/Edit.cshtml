@@ -18,6 +18,8 @@
 
 <form class="mat-form" method="post" asp-page-handler="" novalidate>
     <input type="hidden" name="Id" value="@Model.Id" />
+    @* The first button of a form is the one Enter presses: it has to be "save", not "publish" on a hidden tab. *@
+    <button type="submit" class="mat-sr-only" tabindex="-1" aria-hidden="true">Speichern</button>
     <mt-summary />
     <mt-tabs id="form-tabs" label="Bereiche des Formulars">
         <mt-tab id="settings" title="Einstellungen" icon="settings">
@@ -80,7 +82,7 @@
                         <mt-input for="Note" label="Notiz zur Version" full="true" placeholder="Was hat sich geändert?" />
                     </div>
                     <div class="mat-actions">
-                        <button type="submit" formaction="@Url.Page("/Admin/Forms/Edit", "Publish", new { id = f.Id })" formnovalidate class="mat-btn mat-btn--primary" disabled="@(!Model.Check.CanPublish)">@Ui.Icon("globe")<span>Entwurf veröffentlichen</span></button>
+                        <button type="submit" formaction="@Url.Page("/Admin/Forms/Edit", "Publish", new { id = f.Id })" formnovalidate class="mat-btn mat-btn--primary" disabled="@(!Model.Check.CanPublish)" data-confirm="Den Entwurf jetzt veröffentlichen? Die Adresse zeigt ihn dann sofort." data-confirm-ok="Veröffentlichen">@Ui.Icon("globe")<span>Entwurf veröffentlichen</span></button>
                         @if (f.State == FormState.Published)
                         {
                             <button type="submit" formaction="@Url.Page("/Admin/Forms/Edit", "Unpublish", new { id = f.Id })" formnovalidate class="mat-btn mat-btn--ghost" data-confirm="Das Formular offline nehmen? Die Adresse zeigt dann nichts mehr." data-confirm-ok="Offline nehmen">@Ui.Icon("eye-off")<span>Offline nehmen</span></button>

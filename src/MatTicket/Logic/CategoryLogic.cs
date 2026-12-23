@@ -184,15 +184,14 @@ public static class CategoryLogic
 
     /// <summary>The choices of a question, one per line: "wert|Beschriftung" or just "Beschriftung".</summary>
     public static List<FormOption> ParseOptions(string? text)
-        => [.. (text ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        => FormEngine.UniqueOptions((text ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(line =>
             {
                 var parts = line.Split('|', 2, StringSplitOptions.TrimEntries);
                 var label = parts.Length == 2 ? parts[1] : parts[0];
-                return new FormOption { Value = Slug.Key(parts[0]) is { Length: > 0 } v ? v : "wert", Label = label };
+                return new FormOption { Value = parts[0], Label = label };
             })
-            .Where(o => o.Label.Length > 0)
-            .DistinctBy(o => o.Value)];
+            .Where(o => o.Label.Length > 0));
 
     /// <summary>The catalogue as blocks for the palette of the designer.</summary>
     public static async Task<List<FormBlock>> QuestionBlocksAsync(Biz biz)

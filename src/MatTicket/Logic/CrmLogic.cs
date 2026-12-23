@@ -525,7 +525,13 @@ public static class CrmLogic
         action.Entity = input.Entity;
         action.Kind = input.Kind;
         action.Label = input.Label.Trim();
-        action.Icon = string.IsNullOrWhiteSpace(input.Icon) ? DefaultIcon(input.Kind) : input.Icon.Trim();
+        var icon = string.IsNullOrWhiteSpace(input.Icon) ? DefaultIcon(input.Kind) : input.Icon.Trim().ToLowerInvariant();
+        if (!biz.Service<UiKit.IconSprite>().Names.Contains(icon))
+        {
+            throw new BizException("Dieses Symbol gibt es nicht. Lass das Feld leer, dann passt das Symbol zur Art des Knopfs.", "Input.Icon");
+        }
+
+        action.Icon = icon;
         action.Template = template;
         action.NewWindow = input.NewWindow;
         action.IsActive = input.IsActive;

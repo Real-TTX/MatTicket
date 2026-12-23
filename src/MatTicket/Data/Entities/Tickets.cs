@@ -127,6 +127,9 @@ public class Ticket : AuditedEntity, ISoftDeletable
 
     public string? RequesterCompany { get; set; }
 
+    /// <summary>The run of the form that made this ticket: sending the same page twice gives the same ticket.</summary>
+    public Guid? SubmissionKey { get; set; }
+
     public DateTime? DueDate { get; set; }
 
     public DateTime? FirstResponseDate { get; set; }

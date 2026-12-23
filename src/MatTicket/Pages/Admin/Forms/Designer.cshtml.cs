@@ -44,6 +44,7 @@ public sealed class DesignerModel(Biz biz) : PageModelBase
             name = form.Name,
             slug = form.Slug,
             definition,
+            stamp = FormLogic.DraftStamp(form.DraftJson),
             check = FormEngine.Check(definition),
             types = BlockTypes.All.Select(t => new { type = t.Type, label = t.Label, icon = t.Icon, question = BlockTypes.IsQuestion(t.Type), options = BlockTypes.HasOptions(t.Type) }),
             stepKinds = new[]
@@ -73,7 +74,7 @@ public sealed class DesignerModel(Biz biz) : PageModelBase
     }
 
     /// <summary>Saves the definition the designer sends (JSON in the field "definition"); answers with the cleaned definition and the check.</summary>
-    public async Task<IActionResult> OnPostSaveAsync([FromForm] string definition)
+    public async Task<IActionResult> OnPostSaveAsync([FromForm] string definition, [FromForm] string? stamp)
     {
         FormDefinition posted;
         try
@@ -87,12 +88,12 @@ public sealed class DesignerModel(Biz biz) : PageModelBase
 
         try
         {
-            var (clean, check) = await FormLogic.SaveDraftAsync(biz, Id, posted);
-            return new JsonResult(new { ok = true, definition = clean, check }, Json);
+            var (clean, check, saved) = await FormLogic.SaveDraftAsync(biz, Id, posted, stamp);
+            return new JsonResult(new { ok = true, definition = clean, check, stamp = saved }, Json);
         }
         catch (BizException ex)
         {
-            return BadRequest(new { error = ex.Message });
+            return BadRequest(new { error = ex.Message, conflict = ex.Field == "stamp" });
         }
     }
 }

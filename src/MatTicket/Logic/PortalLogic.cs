@@ -33,7 +33,13 @@ public sealed class FormSession
 
     public bool? AiHelped { get; set; }
 
+    /// <summary>The step the answer of the AI belongs to; another AI step asks again.</summary>
+    public string? AiStep { get; set; }
+
     public int Walked { get; set; }
+
+    /// <summary>One run through the form gives one ticket, however often the last page is sent.</summary>
+    public Guid Key { get; set; } = Guid.NewGuid();
 }
 
 /// <summary>Who looks at the portal: nobody (a guest), a requester, or service staff; with the data of the account and its Entra groups.</summary>
@@ -173,7 +179,7 @@ public static class PortalLogic
         if (preview)
         {
             biz.RequireAdmin();
-            return new PublicForm(form, FormEngine.Clean(FormDefinition.Parse(form.DraftJson)), 0, true, viewer, FormAccessResult.Allowed, await ListsAsync(biz, viewer));
+            return new PublicForm(form, FormEngine.Clean(FormDefinition.Parse(form.DraftJson)), 0, true, viewer, FormAccessResult.Allowed, new FormLists(await CategoriesAsync(biz, viewer), []));
         }
 
         if (form.State != FormState.Published || form.PublishedVersion == 0)
@@ -182,16 +188,37 @@ public static class PortalLogic
         }
 
         var access = AccessOf(form, viewer);
-        var lists = access == FormAccessResult.Allowed ? await ListsAsync(biz, viewer) : FormLists.Empty;
+        var lists = access == FormAccessResult.Allowed ? new FormLists(await CategoriesAsync(biz, viewer), []) : FormLists.Empty;
         var version = await biz.Db.TicketFormVersion.AsNoTracking().FirstOrDefaultAsync(v => v.TicketFormId == form.Id && v.Version == form.PublishedVersion);
         return version is null ? null : new PublicForm(form, FormDefinition.Parse(version.DefinitionJson), version.Version, false, viewer, access, lists);
     }
 
     /// <summary>
-    /// What a viewer may choose: the active categories whose groups they are in (a subcategory also needs its parent), and the customers of the
-    /// CRM – for service staff only; nobody else ever gets the list, and nobody else can name a customer.
+    /// The form with the customers that <paramref name="answers"/> name. The list itself stays on the server (the page searches it), and only service
+    /// staff can choose from it: for anybody else no customer exists.
     /// </summary>
-    private static async Task<FormLists> ListsAsync(Biz biz, Viewer viewer)
+    public static async Task<PublicForm> WithCustomersAsync(Biz biz, PublicForm form, IReadOnlyDictionary<string, string> answers)
+    {
+        if (!form.Viewer.IsStaff)
+        {
+            return form;
+        }
+
+        var customers = new List<FormOption>();
+        foreach (var question in form.Definition.Questions.Where(q => q.Type == BlockTypes.Customer))
+        {
+            if (answers.TryGetValue(question.Key!, out var value) && long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id))
+            {
+                customers.AddRange((await CrmLogic.CompanyChoiceAsync(biz, id))
+                    .Select(c => new FormOption { Value = c.Id.ToString(CultureInfo.InvariantCulture), Label = c.Name }));
+            }
+        }
+
+        return form with { Lists = form.Lists with { Customers = customers } };
+    }
+
+    /// <summary>The active categories a viewer may choose: the ones whose groups they are in (a subcategory also needs its parent).</summary>
+    private static async Task<List<FormOption>> CategoriesAsync(Biz biz, Viewer viewer)
     {
         var all = await biz.Db.Category.AsNoTracking().Where(c => c.IsActive).OrderBy(c => c.SortOrder).ThenBy(c => c.Name).ToListAsync();
         bool Allowed(Category c) => viewer.IsStaff || viewer.InAny(Groups(c.AccessGroupsJson));
@@ -203,18 +230,18 @@ public static class PortalLogic
                 .Select(c => new FormOption { Value = c.Id.ToString(CultureInfo.InvariantCulture), Label = $"{parent.Name} › {c.Name}" }));
         }
 
-        var customers = new List<FormOption>();
-        if (viewer.IsStaff)
-        {
-            var companies = await biz.Db.Company.AsNoTracking().OrderBy(c => c.Name).Take(5000).Select(c => new { c.Id, c.Name, c.CustomerNumber, c.City }).ToListAsync();
-            customers.AddRange(companies.Select(c => new FormOption
-            {
-                Value = c.Id.ToString(CultureInfo.InvariantCulture),
-                Label = c.Name + (c.CustomerNumber is null ? "" : $" ({c.CustomerNumber})") + (c.City is null ? "" : $", {c.City}"),
-            }));
-        }
+        return categories;
+    }
 
-        return new FormLists(categories, customers);
+    /// <summary>
+    /// The answers of the steps the visitor really went through (and the one they are on). Answers of a way they left again stay in the
+    /// session, in case they come back, but no condition and no ticket sees them.
+    /// </summary>
+    private static FormAnswers Walked(FormDefinition def, FormSession session, IReadOnlyDictionary<string, string> answers)
+    {
+        var steps = session.Path.Append(session.Step).ToHashSet(StringComparer.Ordinal);
+        var keys = def.Steps.Where(s => steps.Contains(s.Id)).SelectMany(s => s.Blocks).Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
+        return new FormAnswers(answers.Where(a => a.Key == FormEngine.AiOutcomeKey || keys.Contains(a.Key)).ToDictionary(a => a.Key, a => a.Value));
     }
 
     public static FormSession Start(PublicForm form) => new()
@@ -272,6 +299,7 @@ public static class PortalLogic
         var def = form.Definition;
         var step = def.Step(session.Step) ?? def.Step(def.Start)!;
         var none = new Dictionary<string, string>();
+        session.Step = step.Id;
 
         if (action == "back")
         {
@@ -296,6 +324,11 @@ public static class PortalLogic
                 return new StepResult(session, none, false, null, null);
             }
 
+            if (session.AiStep != step.Id)
+            {
+                (session.AiStep, session.AiHtml, session.AiRunId) = (step.Id, null, null);
+            }
+
             session.AiHelped = action == "helped";
             answers[FormEngine.AiOutcomeKey] = action == "helped" ? "solved" : "open";
         }
@@ -303,9 +336,14 @@ public static class PortalLogic
         {
             return new StepResult(session, none, true, null, null);
         }
+        else if (action != "next")
+        {
+            return new StepResult(session, none, false, null, null);
+        }
         else
         {
             var stepAnswers = FormEngine.Read(step, posted, form.Visible);
+            form = await WithCustomersAsync(biz, form, stepAnswers);
             foreach (var (key, value) in stepAnswers)
             {
                 answers[key] = value;
@@ -320,18 +358,31 @@ public static class PortalLogic
 
             if (step.Kind == StepKinds.Ticket)
             {
+                // The earlier steps once more: what was allowed a while ago (a category, a customer) may be gone, and "back" keeps unchecked answers.
+                var walked = Walked(def, session, answers);
+                form = await WithCustomersAsync(biz, form, walked);
+                for (var i = 0; i < session.Path.Count; i++)
+                {
+                    if (def.Step(session.Path[i]) is { Kind: StepKinds.Page } earlier && FormEngine.Validate(earlier, walked, form.Lists, form.Visible) is { Count: > 0 } open)
+                    {
+                        session.Step = earlier.Id;
+                        session.Path.RemoveRange(i, session.Path.Count - i);
+                        return new StepResult(session, open, false, null, null);
+                    }
+                }
+
                 if (form.Preview)
                 {
                     return new StepResult(session, none, true, null, "Vorschau: hier würde jetzt das Ticket angelegt.");
                 }
 
-                var ticket = await CreateTicketAsync(biz, form, session, answers);
+                var ticket = await CreateTicketAsync(biz, form, session, walked);
                 return new StepResult(session, none, true, ticket, null);
             }
         }
 
         session.Answers = new Dictionary<string, string>(answers);
-        var next = FormEngine.Next(step, answers);
+        var next = FormEngine.Next(step, Walked(def, session, answers));
         if (next is null || def.Step(next) is null)
         {
             return new StepResult(session, new Dictionary<string, string> { [""] = "Hier geht es nicht weiter. Bitte wenden Sie sich direkt an uns." }, false, null, null);
@@ -346,6 +397,7 @@ public static class PortalLogic
         session.Step = next;
         if (def.Step(next)!.Kind == StepKinds.Ai)
         {
+            session.AiStep = next;
             session.AiHtml = null;
             session.AiRunId = null;
             session.AiHelped = null;
@@ -363,7 +415,7 @@ public static class PortalLogic
             return (session, null, "Kein KI-Schritt.");
         }
 
-        if (session.AiHtml is not null)
+        if (session.AiHtml is not null && session.AiStep == step.Id)
         {
             return (session, session.AiHtml, null);
         }
@@ -373,12 +425,12 @@ public static class PortalLogic
             biz.RequireAdmin();
         }
 
-        var result = await AiLogic.AssistAsync(biz.Db, biz.Services, form.Form.Id, form.Definition, step, new FormAnswers(session.Answers), form.Lists, address);
+        var walked = Walked(form.Definition, session, session.Answers);
+        form = await WithCustomersAsync(biz, form, walked);
+        var result = await AiLogic.AssistAsync(biz.Db, biz.Services, form.Form.Id, form.Definition, step, walked, form.Lists, address);
+        session.AiStep = step.Id;
         session.AiRunId = result.RunId;
-        if (result.Html is not null)
-        {
-            session.AiHtml = result.Html;
-        }
+        session.AiHtml = result.Html;
 
         return (session, result.Html, result.Error);
     }
@@ -387,6 +439,12 @@ public static class PortalLogic
 
     private static async Task<Ticket> CreateTicketAsync(Biz biz, PublicForm form, FormSession session, FormAnswers answers)
     {
+        // Sent once more (a reload, a second click): the ticket is there already.
+        if (await biz.Db.Ticket.AsNoTracking().FirstOrDefaultAsync(t => t.SubmissionKey == session.Key) is { } sent)
+        {
+            return sent;
+        }
+
         var def = form.Definition;
         var step = def.Step(session.Step)!;
         string Mapped(string target) => def.Questions.Where(q => q.MapTo == target && form.Visible(q)).Select(q => FormEngine.Display(q, answers.Get(q.Key!), form.Lists)).FirstOrDefault(v => v.Length > 0) ?? "";
@@ -397,14 +455,14 @@ public static class PortalLogic
             var value = answers.Get(block.Key!);
             if (value.Length > 0)
             {
-                list.Add(new TicketAnswer(block.Label ?? block.Key!, block.Key!, FormEngine.Display(block, value, form.Lists)));
+                list.Add(new TicketAnswer(block.Label ?? block.Key!, block.Key!, FormEngine.Display(block, value, form.Lists), block.Visibility == Visibilities.Staff));
             }
         }
 
-        var subject = Mapped("ticket.subject");
-        if (subject.Length == 0 && !string.IsNullOrWhiteSpace(step.SubjectTemplate))
+        var subject = string.IsNullOrWhiteSpace(step.SubjectTemplate) ? "" : FormEngine.FillTemplate(def, step.SubjectTemplate, answers, form.Lists);
+        if (!subject.Any(char.IsLetterOrDigit))
         {
-            subject = FormEngine.FillTemplate(def, step.SubjectTemplate, answers, form.Lists);
+            subject = Mapped("ticket.subject");
         }
 
         if (subject.Length == 0)
@@ -415,18 +473,20 @@ public static class PortalLogic
         var descriptionText = def.Questions.Where(q => q.MapTo == "ticket.description" && form.Visible(q)).Select(q => answers.Get(q.Key!)).FirstOrDefault(v => v.Length > 0);
         var description = descriptionText is not null
             ? HtmlSafe.FromText(descriptionText)
-            : "<ul>" + string.Concat(list.Select(a => $"<li><strong>{System.Net.WebUtility.HtmlEncode(a.Label)}:</strong> {System.Net.WebUtility.HtmlEncode(a.Value)}</li>")) + "</ul>";
+            : "<ul>" + string.Concat(list.Where(a => !a.Internal).Select(a => $"<li><strong>{System.Net.WebUtility.HtmlEncode(a.Label)}:</strong> {System.Net.WebUtility.HtmlEncode(a.Value)}</li>")) + "</ul>";
 
-        var priorityText = Mapped("ticket.priority");
-        var priority = Enum.TryParse<TicketPriority>(step.Priority, out var stepPriority) ? stepPriority : TicketPriority.Normal;
-        priority = priorityText.ToLowerInvariant() switch
+        // The value of the choice counts first, then its label ("Produktion steht" may have the value "dringend").
+        TicketPriority? PriorityOf(string text) => text.Trim().ToLowerInvariant() switch
         {
             "niedrig" or "low" => TicketPriority.Low,
             "hoch" or "high" => TicketPriority.High,
             "dringend" or "urgent" or "kritisch" => TicketPriority.Urgent,
             "normal" or "mittel" => TicketPriority.Normal,
-            _ => priority,
+            _ => null,
         };
+        var priority = def.Questions.Where(q => q.MapTo == "ticket.priority" && form.Visible(q)).Select(q => PriorityOf(answers.Get(q.Key!))).FirstOrDefault(p => p is not null)
+            ?? PriorityOf(Mapped("ticket.priority"))
+            ?? (Enum.TryParse<TicketPriority>(step.Priority, out var stepPriority) ? stepPriority : null);
 
         var categoryFromAnswer = def.Questions.Where(q => q.Type == BlockTypes.Category && form.Visible(q))
             .Select(q => long.TryParse(answers.Get(q.Key!), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ? id : (long?)null)
@@ -437,7 +497,7 @@ public static class PortalLogic
         {
             Subject = TicketLogic.Limit(subject, 300),
             Description = description,
-            Priority = priority,
+            SubmissionKey = session.Key,
             Source = TicketSource.Form,
             Status = TicketStatus.New,
             TicketFormId = form.Form.Id,
@@ -464,7 +524,11 @@ public static class PortalLogic
             ticket.RequesterUserId = viewer.UserId;
         }
 
-        await TicketLogic.ApplyPlacementAsync(biz.Db, ticket, categoryFromAnswer ?? step.CategoryId ?? form.Form.CategoryId, step.DepartmentId ?? form.Form.DepartmentId, step.TeamId ?? form.Form.TeamId);
+        // A category the visitor chose knows where it belongs; the place of the form is only for categories that do not.
+        var placed = categoryFromAnswer is { } chosen && await biz.Db.Category.AnyAsync(c => c.Id == chosen && (c.DepartmentId != null || c.Parent!.DepartmentId != null));
+        var category = await TicketLogic.ApplyPlacementAsync(biz.Db, ticket, categoryFromAnswer ?? step.CategoryId ?? form.Form.CategoryId,
+            step.DepartmentId ?? (placed ? null : form.Form.DepartmentId), step.TeamId ?? (placed ? null : form.Form.TeamId));
+        ticket.Priority = priority ?? category?.DefaultPriority ?? TicketPriority.Normal;
 
         // The customer a member of the service chose: the list exists only for them, and the answer was checked against it.
         var customerId = viewer.IsStaff
@@ -492,7 +556,17 @@ public static class PortalLogic
         }
 
         biz.Db.Ticket.Add(ticket);
-        await biz.Db.SaveChangesAsync();
+        try
+        {
+            await biz.Db.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+        {
+            // The same page twice at the same moment: the other request was first.
+            biz.Db.ChangeTracker.Clear();
+            return await biz.Db.Ticket.AsNoTracking().FirstAsync(t => t.SubmissionKey == session.Key);
+        }
+
         MailQueue.Add(biz.Db, MailKind.Received, ticket.Id);
         MailQueue.Add(biz.Db, MailKind.TeamNew, ticket.Id);
         await TicketLogic.NumberAsync(biz.Db, ticket);
@@ -537,7 +611,13 @@ public static class PortalLogic
             throw new BizException("Dieses Ticket ist geschlossen. Bitte stellen Sie eine neue Anfrage.");
         }
 
-        var body = HtmlSafe.FromText(TicketLogic.Limit(text, 8000));
+        text = text.Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
+        if (text.Length > 8000)
+        {
+            throw new BizException("Der Text ist zu lang (höchstens 8000 Zeichen).", "Text");
+        }
+
+        var body = HtmlSafe.FromText(text);
         if (body.Length == 0)
         {
             throw new BizException("Bitte schreiben Sie eine Nachricht.", "Text");

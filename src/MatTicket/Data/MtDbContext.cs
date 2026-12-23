@@ -135,6 +135,7 @@ public class MtDbContext(DbContextOptions<MtDbContext> options, ICurrentUser cur
         {
             e.HasIndex(x => x.Number);
             e.HasIndex(x => x.Token).IsUnique();
+            e.HasIndex(x => x.SubmissionKey).IsUnique();
             e.HasIndex(x => x.Status);
             e.HasIndex(x => x.LastActivityDate);
             e.HasIndex(x => x.DepartmentId);

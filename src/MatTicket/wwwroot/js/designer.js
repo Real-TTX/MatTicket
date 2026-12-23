@@ -54,7 +54,7 @@
   function toast(message, tone) { if (window.MatUi && window.MatUi.toast) { window.MatUi.toast(message, { tone: tone || 'info' }); } }
 
   function confirmDialog(text, ok) {
-    if (window.MatUi && window.MatUi.confirm) { return Promise.resolve(window.MatUi.confirm(text, { ok: ok || 'OK' })); }
+    if (window.MatUi && window.MatUi.confirm) { return Promise.resolve(window.MatUi.confirm(text, { ok: ok || 'OK', danger: true })); }
     return Promise.resolve(true);
   }
 
@@ -100,8 +100,54 @@
     return id;
   }
 
+  function uniqueValue(block, base, except) {
+    var taken = block.options.filter(function (o) { return o !== except; }).map(function (o) { return o.value; });
+    var value = slugKey(base);
+    var n = 2;
+    while (taken.indexOf(value) >= 0) { value = slugKey(base).slice(0, 36) + '_' + n++; }
+    return value;
+  }
+
+  // A route (or the subject) that names a question or a choice goes along when its key or value changes.
+  function renameKey(from, to) {
+    if (!from || from === to) { return; }
+    def.steps.forEach(function (s) {
+      s.next.forEach(function (r) { if (r.when && r.when.field === from) { r.when.field = to; } });
+      if (s.subjectTemplate) { s.subjectTemplate = s.subjectTemplate.split('{' + from + '}').join('{' + to + '}'); }
+    });
+  }
+
+  function renameValue(key, from, to) {
+    if (!from || from === to) { return; }
+    def.steps.forEach(function (s) {
+      s.next.forEach(function (r) {
+        if (!r.when || r.when.field !== key || !r.when.value) { return; }
+        if (r.when.op === 'in') {
+          r.when.value = r.when.value.split(',').map(function (v) { return v.trim() === from ? to : v.trim(); }).join(',');
+        } else if ((r.when.op === 'eq' || r.when.op === 'neq') && r.when.value === from) { r.when.value = to; }
+      });
+    });
+  }
+
+  /** Draws a part again and puts the focus back on the same thing: the tool with the same name in the same block or step. */
+  function keepFocus(box, draw) {
+    var active = box.contains(doc.activeElement) ? doc.activeElement : null;
+    var holder = active && active.closest('[data-block],[data-step-row]');
+    var attr = holder && (holder.hasAttribute('data-block') ? 'data-block' : 'data-step-row');
+    var id = holder && holder.getAttribute(attr);
+    var name = active && active !== holder ? active.getAttribute('aria-label') : null;
+    draw();
+    if (!holder) { return; }
+    var again = Array.prototype.find.call(box.querySelectorAll('[' + attr + ']'), function (x) { return x.getAttribute(attr) === id; });
+    if (!again) { return; }
+    var tool = name && Array.prototype.find.call(again.querySelectorAll('button'), function (x) { return x.getAttribute('aria-label') === name; });
+    var target = tool || (again.hasAttribute('tabindex') ? again : again.querySelector('button'));
+    if (target) { target.focus({ preventScroll: true }); }
+  }
+
   function markDirty() {
     state.dirty = true;
+    state.revision = (state.revision || 0) + 1;
     if (status) { status.textContent = 'Nicht gespeicherte Änderungen.'; }
   }
 
@@ -117,11 +163,13 @@
   function newBlock(type, from) {
     var step = currentStep();
     var t = types[type];
-    var b = { id: uniqueBlockId(step), type: type };
+    var b = { id: uniqueBlockId(step), type: type, fresh: true };
     if (from) {
       Object.keys(from).forEach(function (k) { b[k] = JSON.parse(JSON.stringify(from[k])); });
       b.id = uniqueBlockId(step);
       if (t.question) { b.key = uniqueKey(from.key || from.label || 'feld'); }
+      // The address of the requester comes from the first question for an e-mail address, also when it is one of the catalogue.
+      if (type === 'email' && !questions().some(function (q) { return q.mapTo === 'requester.email'; })) { b.mapTo = 'requester.email'; }
       return b;
     }
 
@@ -131,7 +179,7 @@
     b.label = label;
     b.key = uniqueKey(type === 'email' ? 'email' : type === 'phone' ? 'telefon' : label);
     b.required = type === 'consent';
-    b.options = t.options ? [{ value: 'option_1', label: 'Option 1' }, { value: 'option_2', label: 'Option 2' }] : [];
+    b.options = t.options ? [{ value: 'option_1', label: 'Option 1', fresh: true }, { value: 'option_2', label: 'Option 2', fresh: true }] : [];
     if (type === 'email') { b.mapTo = questions().some(function (q) { return q.mapTo === 'requester.email'; }) ? null : 'requester.email'; }
     if (type === 'customer') { b.visibility = 'staff'; }
     return b;
@@ -185,12 +233,14 @@
 
   // ================================================================================================ the list of steps
 
-  function renderSteps() {
+  function renderSteps() { keepFocus($('[data-steps]', root), drawSteps); }
+
+  function drawSteps() {
     var list = $('[data-steps]', root);
     list.innerHTML = '';
     def.steps.forEach(function (s, i) {
       var k = kinds[s.kind] || kinds.page;
-      var li = el('li', { 'class': 'mt-steplist__item' + (s.id === state.step ? ' is-active' : '') }, [
+      var li = el('li', { 'class': 'mt-steplist__item' + (s.id === state.step ? ' is-active' : ''), 'data-step-row': s.id }, [
         el('button', { type: 'button', 'class': 'mt-steplist__main', 'aria-current': s.id === state.step ? 'true' : null, onclick: function () { state.step = s.id; state.block = null; renderAll(); } }, [
           icon(k.icon),
           el('span', { 'class': 'mt-steplist__text' }, [el('span', { 'class': 'mt-steplist__title', text: s.title || s.id }), el('small', { 'class': 'mat-muted', text: k.label + (s.id === def.start ? ' · Start' : '') })]),
@@ -246,6 +296,11 @@
     var box = el('div', { 'class': 'mt-rte', 'data-rte': true }, [value, area]);
     if (window.MtRte) { window.MtRte.attach(box); }
     box.addEventListener('mt:rte-change', function (e) { onchange(e.detail.html); });
+    // While the mouse or the cursor is in the text, the block around it cannot be dragged: selecting text would move it.
+    var hold = function (on) { var block = box.closest('.mt-dblock'); if (block && block.hasAttribute('draggable')) { block.setAttribute('draggable', on ? 'false' : 'true'); } };
+    box.addEventListener('pointerdown', function () { hold(true); });
+    box.addEventListener('focusin', function () { hold(true); });
+    box.addEventListener('focusout', function () { hold(false); });
     return box;
   }
 
@@ -302,7 +357,9 @@
     ]);
   }
 
-  function renderCanvas() {
+  function renderCanvas() { keepFocus($('[data-canvas]', root), drawCanvas); }
+
+  function drawCanvas() {
     var canvas = $('[data-canvas]', root);
     canvas.innerHTML = '';
     var step = currentStep();
@@ -322,7 +379,7 @@
     step.blocks.forEach(function (b, index) {
       var t = types[b.type] || types.text;
       var selected = b.id === state.block;
-      var wrap = el('div', { 'class': 'mt-dblock' + (selected ? ' is-selected' : '') + (b.width === 'half' && t.question && ['radio', 'checkboxes', 'yesno', 'textarea', 'consent'].indexOf(b.type) < 0 ? '' : ' mat-field--full'), 'data-block': b.id, draggable: 'true', tabindex: '0', role: 'button', 'aria-pressed': selected ? 'true' : 'false', 'aria-label': t.label + ': ' + (b.label || '') });
+      var wrap = el('div', { 'class': 'mt-dblock' + (selected ? ' is-selected' : '') + (b.width === 'half' && t.question && ['radio', 'checkboxes', 'yesno', 'textarea', 'consent'].indexOf(b.type) < 0 ? '' : ' mat-field--full'), 'data-block': b.id, draggable: 'true', tabindex: '0', role: 'group', 'aria-label': t.label + ': ' + (b.label || '') + (selected ? ' (ausgewählt)' : '') + '. Eingabetaste wählt den Baustein aus.' });
       var seen = b.visibility ? (boot.visibilities.find(function (v) { return v.value === b.visibility; }) || {}).label : null;
       wrap.appendChild(el('span', { 'class': 'mt-dblock__label' }, [icon(t.icon), el('span', { text: t.label + (b.key ? ' · ' + b.key : '') + (b.mapTo ? ' → ' + (boot.mapTargets.find(function (m) { return m.value === b.mapTo; }) || {}).label : '') }),
         seen ? el('span', { 'class': 'mt-dblock__seen' }, [icon('eye'), el('span', { text: seen })]) : null]));
@@ -495,17 +552,19 @@
       box.appendChild(el('p', { 'class': 'mat-hint', text: 'Eine Trennlinie zwischen zwei Teilen des Schritts.' }));
     } else {
       var grid = el('div', { 'class': 'mat-form__grid' });
-      var keyEdited = !!b.keyEdited;
-      var keyInput = textInput(b.key, function (v) { b.key = slugKey(v); keyEdited = true; b.keyEdited = true; renderCanvasSoon(); }, { 'class': 'mat-input mat-mono' });
+      // Only a question that was never saved takes its key from the label: later, conditions and old tickets know the key.
+      var known = b.key;
+      var keyInput = textInput(b.key, function (v) { b.key = slugKey(v); b.fresh = false; renderCanvasSoon(); }, { 'class': 'mat-input mat-mono' });
+      keyInput.addEventListener('change', function () { b.key = uniqueKey(keyInput.value, b); keyInput.value = b.key; renameKey(known, b.key); known = b.key; renderCanvasSoon(); });
       grid.appendChild(field('Beschriftung', textArea(b.label, function (v) {
         b.label = v;
-        if (!keyEdited && b.questionId === undefined) { b.key = uniqueKey(v, b); keyInput.value = b.key; }
+        if (b.fresh && !b.questionId) { b.key = uniqueKey(v, b); keyInput.value = b.key; renameKey(known, b.key); known = b.key; }
         renderCanvasSoon();
       }, 2)));
       grid.appendChild(field('Schlüssel', keyInput, 'Unter diesem Namen steht die Antwort im Ticket und in Bedingungen. Platzhalter im Betreff: {' + (b.key || 'schluessel') + '}'));
       grid.appendChild(field('Art', select(boot.types.filter(function (x) { return x.question; }).map(function (x) { return { value: x.type, label: x.label }; }), b.type, function (v) {
         b.type = v;
-        if (types[v].options && (!b.options || b.options.length === 0)) { b.options = [{ value: 'option_1', label: 'Option 1' }, { value: 'option_2', label: 'Option 2' }]; }
+        if (types[v].options && (!b.options || b.options.length === 0)) { b.options = [{ value: 'option_1', label: 'Option 1', fresh: true }, { value: 'option_2', label: 'Option 2', fresh: true }]; }
         renderCanvas(); renderProps();
       })));
       if (['text', 'textarea', 'email', 'phone', 'number'].indexOf(b.type) >= 0) {
@@ -537,7 +596,7 @@
   }
 
   var canvasTimer = null;
-  function renderCanvasSoon() { clearTimeout(canvasTimer); canvasTimer = setTimeout(function () { renderCanvas(); if (state.view === 'flow') { renderFlow(); } }, 250); }
+  function renderCanvasSoon() { clearTimeout(canvasTimer); canvasTimer = setTimeout(function () { if (state.view === 'flow') { drawFlow(); } else { renderCanvas(); } }, 250); }
 
   function optionsEditor(b) {
     var wrap = el('div', { 'class': 'mat-field mat-field--full' }, [el('span', { 'class': 'mat-label', text: 'Auswahlmöglichkeiten' })]);
@@ -545,19 +604,20 @@
     function draw() {
       list.innerHTML = '';
       b.options.forEach(function (o, i) {
+        var known = o.value;
         var label = textInput(o.label, function (v) {
-          var auto = !o.valueEdited;
           o.label = v;
-          if (auto) { o.value = slugKey(v); value.value = o.value; }
+          if (o.fresh) { o.value = uniqueValue(b, v, o); value.value = o.value; renameValue(b.key, known, o.value); known = o.value; }
           renderCanvasSoon();
         }, { 'aria-label': 'Beschriftung der Option ' + (i + 1) });
-        var value = textInput(o.value, function (v) { o.value = slugKey(v); o.valueEdited = true; }, { 'class': 'mat-input mat-input--sm mat-mono', 'aria-label': 'Wert der Option ' + (i + 1) });
+        var value = textInput(o.value, function (v) { o.value = slugKey(v); o.fresh = false; }, { 'class': 'mat-input mat-input--sm mat-mono', 'aria-label': 'Wert der Option ' + (i + 1) });
+        value.addEventListener('change', function () { o.value = uniqueValue(b, value.value, o); value.value = o.value; renameValue(b.key, known, o.value); known = o.value; });
         list.appendChild(el('li', { 'class': 'mt-optlist__row' }, [label, value, button(null, 'x', function () { b.options.splice(i, 1); markDirty(); draw(); renderCanvas(); }, 'mat-btn--ghost mat-btn--icon mat-btn--sm', 'Option entfernen')]));
       });
     }
     draw();
     wrap.appendChild(list);
-    wrap.appendChild(button('Option hinzufügen', 'plus', function () { var n = b.options.length + 1; b.options.push({ value: 'option_' + n, label: 'Option ' + n }); markDirty(); draw(); renderCanvas(); }, 'mat-btn--secondary mat-btn--sm'));
+    wrap.appendChild(button('Option hinzufügen', 'plus', function () { var n = b.options.length + 1; b.options.push({ value: uniqueValue(b, 'option_' + n), label: 'Option ' + n, fresh: true }); markDirty(); draw(); renderCanvas(); }, 'mat-btn--secondary mat-btn--sm'));
     wrap.appendChild(el('span', { 'class': 'mat-hint', text: 'Links die Beschriftung, rechts der Wert für Bedingungen.' }));
     return wrap;
   }
@@ -634,9 +694,16 @@
     return name + ' ' + (op ? op.label : r.when.op) + (r.when.op === 'empty' || r.when.op === 'notempty' ? '' : ' „' + value + '“');
   }
 
+  // What a condition names but the form does not have any more stays visible, so it can be put right.
+  function withMissing(choices, value) {
+    if (!value || choices.some(function (c) { return String(c.value) === String(value); })) { return choices; }
+    return choices.concat([{ value: value, label: value + ' (gibt es nicht mehr)' }]);
+  }
+
   function routesEditor(step) {
     var wrap = el('div', { 'class': 'mt-routes' }, [el('h3', { 'class': 'mt-subhead', text: 'Wege zum nächsten Schritt' }), el('p', { 'class': 'mat-hint', text: 'Der erste Weg, dessen Bedingung passt, wird genommen. Ein Weg ohne Bedingung ist der Standard – er gehört ans Ende.' })]);
     var list = el('ol', { 'class': 'mt-routes__list' });
+    var more = el('div', { 'class': 'mat-btn-row mat-btn-row--plain' });
     var targets = def.steps.filter(function (s) { return s !== step; }).map(function (s) { return { value: s.id, label: s.title || s.id }; });
     function draw() {
       list.innerHTML = '';
@@ -645,13 +712,13 @@
         var conditional = !!(r.when && r.when.field);
         var cond = el('div', { 'class': 'mt-routes__cond' });
         if (conditional) {
-          cond.appendChild(select(fieldChoices(), r.when.field, function (v) { r.when.field = v; r.when.value = ''; draw(); renderFlowSoon(); }));
+          cond.appendChild(select(withMissing(fieldChoices(), r.when.field), r.when.field, function (v) { r.when.field = v; r.when.value = ''; draw(); renderFlowSoon(); }));
           cond.appendChild(select(boot.operators, r.when.op || 'eq', function (v) { r.when.op = v; draw(); renderFlowSoon(); }));
           if (r.when.op !== 'empty' && r.when.op !== 'notempty') {
             var q = questions().find(function (b) { return b.key === r.when.field; });
             var opts = r.when.field === '$ai' ? [{ value: 'solved', label: 'geholfen (solved)' }, { value: 'open', label: 'nicht geholfen (open)' }] : q ? optionsOf(q) : [];
             cond.appendChild(opts.length > 0 && r.when.op !== 'contains' && r.when.op !== 'in'
-              ? select(opts, r.when.value || '', function (v) { r.when.value = v; renderFlowSoon(); }, 'Wert wählen')
+              ? select(withMissing(opts, r.when.value), r.when.value || '', function (v) { r.when.value = v; renderFlowSoon(); }, 'Wert wählen')
               : textInput(r.when.value, function (v) { r.when.value = v; renderFlowSoon(); }, { placeholder: 'Wert', 'aria-label': 'Wert' }));
           }
         } else {
@@ -667,31 +734,35 @@
         ]));
         list.appendChild(row);
       });
+      more.innerHTML = '';
+      addButtons().forEach(function (b) { if (b) { more.appendChild(b); } });
     }
-    draw();
-    wrap.appendChild(list);
     var firstKey = (questions()[0] || {}).key || '$ai';
-    wrap.appendChild(el('div', { 'class': 'mat-btn-row mat-btn-row--plain' }, [
+    function addButtons() { return [
       button('Weg mit Bedingung', 'git-branch', function () {
         var r = { when: { field: step.kind === 'ai' ? '$ai' : firstKey, op: 'eq', value: step.kind === 'ai' ? 'solved' : '' }, to: (targets[0] || {}).value || '' };
         var defaultIndex = step.next.findIndex(function (x) { return !x.when || !x.when.field; });
         if (defaultIndex >= 0) { step.next.splice(defaultIndex, 0, r); } else { step.next.push(r); }
         markDirty(); draw(); renderFlowSoon();
       }, 'mat-btn--secondary mat-btn--sm'),
-      step.next.some(function (x) { return !x.when || !x.when.field; }) ? null : button('Standardweg', 'arrow-right', function () { step.next.push({ to: (targets[0] || {}).value || '' }); markDirty(); renderAllSoon(); }, 'mat-btn--secondary mat-btn--sm'),
-    ]));
+      step.next.some(function (x) { return !x.when || !x.when.field; }) ? null : button('Standardweg', 'arrow-right', function () { step.next.push({ to: (targets[0] || {}).value || '' }); markDirty(); draw(); renderFlowSoon(); }, 'mat-btn--secondary mat-btn--sm'),
+    ]; }
+    draw();
+    wrap.appendChild(list);
+    wrap.appendChild(more);
     return wrap;
   }
 
-  var allTimer = null;
-  function renderAllSoon() { clearTimeout(allTimer); allTimer = setTimeout(renderAll, 50); }
 
   // ================================================================================================ the flow editor
 
   var NODE_W = 220;
   var NODE_H = 96;
 
-  function renderFlow() {
+  function renderFlow() { drawFlow(); flowProps(); }
+
+  /** The steps and arrows only: the fields beside them stay as they are while somebody types there. */
+  function drawFlow() {
     var nodes = $('[data-flow-nodes]', root);
     var svg = $('[data-flow-edges]', root);
     var flow = $('[data-flow]', root);
@@ -717,7 +788,6 @@
     flow.style.setProperty('--w', state.flowW + 'px');
     flow.style.setProperty('--h', state.flowH + 'px');
     drawEdges(svg);
-    flowProps();
   }
 
   var flowTimer = null;
@@ -873,39 +943,90 @@
       doc.createTextNode(errors.length ? errors.length + ' Fehler' : warnings.length ? warnings.length + ' Hinweise' : 'Bereit zum Veröffentlichen'),
     ]);
     pill.addEventListener('click', function () {
-      var text = errors.map(function (e) { return '✕ ' + e; }).concat(warnings.map(function (w) { return '! ' + w; })).join('\n') || 'Alles in Ordnung.';
-      if (window.MatUi && window.MatUi.alert) { window.MatUi.alert(text, { title: 'Prüfung des Entwurfs' }); }
+      var note = function (tone, name, text) { return el('div', { 'class': 'mat-alert mat-alert--' + tone }, [icon(name), el('div', { 'class': 'mat-alert__body', text: text })]); };
+      var notes = errors.map(function (e) { return note('danger', 'x-circle', e); }).concat(warnings.map(function (w) { return note('warning', 'alert', w); }));
+      var close = function () { dialog.close(); };
+      var dialog = el('dialog', { 'class': 'mat-dialog', 'aria-labelledby': 'check-title' }, [el('div', { 'class': 'mat-dialog__form' }, [
+        el('div', { 'class': 'mat-dialog__head' }, [icon('check-circle'), el('h2', { 'class': 'mat-dialog__title', id: 'check-title', text: 'Prüfung des Entwurfs' })]),
+        el('div', { 'class': 'mat-dialog__body' }, notes.length ? notes : [el('p', { text: 'Alles in Ordnung.' })]),
+        el('div', { 'class': 'mat-dialog__foot' }, [el('div', { 'class': 'mat-btn-row mat-btn-row--plain' }, [button('Schließen', null, close, 'mat-btn--secondary')])]),
+      ])]);
+      dialog.addEventListener('close', function () { dialog.remove(); pill.focus(); });
+      doc.body.appendChild(dialog);
+      dialog.showModal();
     });
     checkBox.appendChild(pill);
   }
 
-  function save() {
+  var stamp = boot.stamp || '';
+  var saving = null;
+
+  function saved(d) {
+    // From now on keys and values are known to others: a new label does not change them any more.
+    d.steps.forEach(function (s) { s.blocks.forEach(function (b) { delete b.fresh; (b.options || []).forEach(function (o) { delete o.fresh; }); }); });
+    return d;
+  }
+
+  function isTyping() {
+    var a = doc.activeElement;
+    return !!a && root.contains(a) && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+  }
+
+  /** Saves the draft; resolves to true when it is saved. One save at a time: a second one waits and takes what is there then. */
+  function save(force) {
+    if (saving) { return saving.then(function () { return state.dirty ? save() : true; }); }
+    saving = send(force === true).then(function (ok) { saving = null; return ok; });
+    return saving;
+  }
+
+  function send(force) {
+    var a = doc.activeElement;
+    // A key or a value that is still being typed: finish it first, so the routes go along.
+    if (a && root.contains(a) && a.tagName === 'INPUT' && a.type === 'text') { a.dispatchEvent(new Event('change')); }
     var body = new FormData();
-    var clean = JSON.parse(JSON.stringify(def));
-    clean.steps.forEach(function (s) { s.blocks.forEach(function (b) { delete b.keyEdited; (b.options || []).forEach(function (o) { delete o.valueEdited; }); }); });
-    body.append('definition', JSON.stringify(clean));
+    var revision = state.revision;
+    body.append('definition', JSON.stringify(saved(JSON.parse(JSON.stringify(def)))));
+    if (!force) { body.append('stamp', stamp); }
     if (status) { status.textContent = 'Speichere …'; }
     return fetch(root.getAttribute('data-save-url'), { method: 'POST', credentials: 'same-origin', headers: { 'RequestVerificationToken': window.MtHttp ? window.MtHttp.csrf() : '' }, body: body })
-      .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
+      .then(function (r) {
+        if ((r.headers.get('content-type') || '').indexOf('json') < 0) {
+          throw new Error(r.redirected ? 'Deine Sitzung ist abgelaufen. Melde dich in einem neuen Tab an und speichere noch einmal.' : 'Speichern fehlgeschlagen (HTTP ' + r.status + ').');
+        }
+        return r.json().then(function (data) { return { ok: r.ok, data: data }; });
+      })
       .then(function (res) {
+        if (!res.ok && res.data && res.data.conflict) {
+          if (status) { status.textContent = 'Nicht gespeichert.'; }
+          return confirmDialog(res.data.error + ' Deinen Stand trotzdem speichern und den anderen überschreiben?', 'Überschreiben').then(function (ok) { return ok ? send(true) : false; });
+        }
         if (!res.ok) { throw new Error(res.data && res.data.error ? res.data.error : 'Speichern fehlgeschlagen.'); }
+        stamp = res.data.stamp;
+        renderCheck(res.data.check);
+        if (state.revision !== revision) {
+          // Something changed while the draft was on its way: it stays, and is still to be saved.
+          if (status) { status.textContent = 'Nicht gespeicherte Änderungen.'; }
+          return true;
+        }
+        state.dirty = false;
+        if (status) { status.textContent = 'Gespeichert um ' + new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + '.'; }
+        toast('Der Entwurf ist gespeichert.', 'success');
+        if (isTyping()) { saved(def); return true; }
         def = res.data.definition;
         def.steps = def.steps || [];
-        state.dirty = false;
         if (!stepById(state.step)) { state.step = def.start; }
         if (state.flowStep && !stepById(state.flowStep)) { state.flowStep = null; }
-        if (status) { status.textContent = 'Gespeichert um ' + new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + '.'; }
-        renderCheck(res.data.check);
-        if (state.view === 'flow') { renderFlow(); } else { renderAll(); }
-        toast('Der Entwurf ist gespeichert.', 'success');
+        renderAll();
+        return true;
       })
       .catch(function (err) {
         if (status) { status.textContent = 'Nicht gespeichert.'; }
         toast(err.message || 'Speichern fehlgeschlagen.', 'danger');
+        return false;
       });
   }
 
-  $('[data-designer-save]', root).addEventListener('click', save);
+  $('[data-designer-save]', root).addEventListener('click', function () { save(); });
   doc.addEventListener('keydown', function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
   });
@@ -917,7 +1038,7 @@
       if (!state.dirty) { return; }
       e.preventDefault();
       var win = window.open('about:blank', '_blank');
-      save().then(function () { if (win) { win.location = preview.href; } });
+      save().then(function (ok) { if (!win) { return; } if (ok) { win.location = preview.href; } else { win.close(); } });
     });
   }
 

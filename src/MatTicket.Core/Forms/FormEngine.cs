@@ -74,19 +74,23 @@ public static class FormEngine
         var answers = new FormAnswers();
         foreach (var block in step.Blocks.Where(b => BlockTypes.IsQuestion(b.Type) && !string.IsNullOrEmpty(b.Key) && (visible is null || visible(b))))
         {
-            var values = posted(InputName(block)).Select(v => (v ?? "").Trim()).Where(v => v.Length > 0).ToList();
+            // A browser sends a line break as two characters; its maxlength counts one.
+            var values = posted(InputName(block)).Select(v => (v ?? "").Replace("\r\n", "\n", StringComparison.Ordinal).Trim()).Where(v => v.Length > 0).ToList();
             answers[block.Key!] = block.Type switch
             {
                 BlockTypes.Checkboxes => string.Join(Separator, values.Select(v => v.Replace(Separator, '/')).Distinct()),
                 BlockTypes.Consent => values.Contains("ja") ? "ja" : "",
-                _ => Limit(values.LastOrDefault() ?? "", block.Type == BlockTypes.Textarea ? 8000 : 500),
+                // One more than allowed is kept, so that a text that is too long is an error and not cut without a word.
+                _ => Limit(values.LastOrDefault() ?? "", MaxLength(block) + 1),
             };
         }
 
         return answers;
     }
 
-    /// <summary>The problems of the answers of a step: input name → message. Empty when everything is fine.</summary>
+    private static int MaxLength(FormBlock block) => block.Type == BlockTypes.Textarea ? 8000 : 500;
+
+    /// <summary>The problems of the answers of a step: input name → message. Empty when everything is fine. The texts are for customers ("Sie").</summary>
     public static Dictionary<string, string> Validate(FormStep step, FormAnswers answers, FormLists lists, Func<FormBlock, bool>? visible = null)
     {
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -100,29 +104,34 @@ public static class FormEngine
                 {
                     errors[name] = block.Type switch
                     {
-                        BlockTypes.Consent => "Bitte stimme zu, um fortzufahren.",
-                        BlockTypes.Select or BlockTypes.Radio or BlockTypes.Category or BlockTypes.Customer or BlockTypes.YesNo or BlockTypes.Checkboxes => "Bitte wähle etwas aus.",
-                        _ => "Bitte fülle dieses Feld aus.",
+                        BlockTypes.Consent => "Bitte stimmen Sie zu, um fortzufahren.",
+                        BlockTypes.Select or BlockTypes.Radio or BlockTypes.Category or BlockTypes.Customer or BlockTypes.YesNo or BlockTypes.Checkboxes => "Bitte wählen Sie etwas aus.",
+                        _ => "Bitte füllen Sie dieses Feld aus.",
                     };
                 }
 
                 continue;
             }
 
+            if (block.Type != BlockTypes.Checkboxes && value.Length > MaxLength(block))
+            {
+                errors[name] = $"Der Text ist zu lang (höchstens {MaxLength(block)} Zeichen).";
+                continue;
+            }
+
             switch (block.Type)
             {
                 case BlockTypes.Email when !IsEmail(value):
-                    errors[name] = "Bitte gib eine gültige E-Mail-Adresse ein.";
+                    errors[name] = "Bitte geben Sie eine gültige E-Mail-Adresse ein.";
                     break;
-                case BlockTypes.Number when !decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out _)
-                                            && !decimal.TryParse(value, NumberStyles.Number, CultureInfo.GetCultureInfo("de-DE"), out _):
-                    errors[name] = "Bitte gib eine Zahl ein.";
+                case BlockTypes.Number when !Numbers.TryParse(value, out _):
+                    errors[name] = "Bitte geben Sie eine Zahl ein.";
                     break;
                 case BlockTypes.Date when !DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _):
-                    errors[name] = "Bitte wähle ein Datum.";
+                    errors[name] = "Bitte wählen Sie ein Datum.";
                     break;
                 case BlockTypes.Phone when value.Count(char.IsDigit) < 5:
-                    errors[name] = "Bitte gib eine Telefonnummer ein.";
+                    errors[name] = "Bitte geben Sie eine Telefonnummer ein.";
                     break;
                 case BlockTypes.Select or BlockTypes.Radio or BlockTypes.Category or BlockTypes.Customer or BlockTypes.YesNo
                     when !OptionsOf(block, lists).Any(o => o.Value == value):
@@ -186,8 +195,7 @@ public static class FormEngine
             return null;
         }
 
-        if (decimal.TryParse(a.Replace(',', '.'), NumberStyles.Number, CultureInfo.InvariantCulture, out var x)
-            && decimal.TryParse(b.Replace(',', '.'), NumberStyles.Number, CultureInfo.InvariantCulture, out var y))
+        if (Numbers.TryParse(a, out var x) && Numbers.TryParse(b, out var y))
         {
             return x.CompareTo(y);
         }
@@ -269,6 +277,15 @@ public static class FormEngine
                 {
                     errors.Add($"Schritt „{name}“: die Bedingung fragt nach „{when.Field}“, aber keine Frage hat diesen Schlüssel.");
                 }
+
+                if (route.When is { Field.Length: > 0, Op: "eq" or "neq" or "in" } choice && def.Question(choice.Field) is { } asked && BlockTypes.HasOptions(asked.Type))
+                {
+                    var wanted = choice.Op == "in" ? (choice.Value ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : [choice.Value ?? ""];
+                    foreach (var value in wanted.Where(v => !asked.Options.Any(o => string.Equals(o.Value, v, StringComparison.OrdinalIgnoreCase))))
+                    {
+                        warnings.Add($"Schritt „{name}“: die Bedingung vergleicht „{asked.Label}“ mit „{value}“, aber diese Auswahl gibt es nicht.");
+                    }
+                }
             }
 
             if (!StepKinds.IsFinal(step.Kind) && step.Next.Count == 0)
@@ -284,6 +301,11 @@ public static class FormEngine
             if (StepKinds.IsFinal(step.Kind) && step.Next.Count > 0)
             {
                 warnings.Add($"Schritt „{name}“ ist ein Endschritt; seine Wege werden nie benutzt.");
+            }
+
+            if (step.Kind == StepKinds.End && step.Blocks.Any(b => BlockTypes.IsQuestion(b.Type)))
+            {
+                warnings.Add($"Schritt „{name}“ ist ein Endschritt; seine Fragen werden nicht gestellt.");
             }
 
             foreach (var block in step.Blocks.Where(b => BlockTypes.IsQuestion(b.Type)))
@@ -318,9 +340,17 @@ public static class FormEngine
 
         var ticketSteps = def.Steps.Where(s => s.Kind == StepKinds.Ticket).ToList();
         var questions = def.Questions.ToList();
-        if (ticketSteps.Count > 0 && !questions.Any(q => q.MapTo == "requester.email" || q.Type == BlockTypes.Email))
+        if (ticketSteps.Count > 0 && !questions.Any(q => q.MapTo == "requester.email"))
         {
-            warnings.Add("Keine Frage nach der E-Mail-Adresse: der Kunde bekommt dann keine Nachricht zu seinem Ticket.");
+            warnings.Add("Keine Frage geht in die E-Mail des Anfragenden: der Kunde bekommt dann keine Nachricht zu seinem Ticket.");
+        }
+
+        foreach (var template in ticketSteps.Where(s => !string.IsNullOrWhiteSpace(s.SubjectTemplate)))
+        {
+            foreach (var key in System.Text.RegularExpressions.Regex.Matches(template.SubjectTemplate!, @"\{([a-z0-9_]+)\}").Select(m => m.Groups[1].Value).Where(k => def.Question(k) is null))
+            {
+                warnings.Add($"Der Betreff nutzt {{{key}}}, aber keine Frage hat diesen Schlüssel.");
+            }
         }
 
         foreach (var unreachable in Unreachable(def))
@@ -410,11 +440,7 @@ public static class FormEngine
                     Required = question && block.Required,
                     Html = block.Type == BlockTypes.RichText ? HtmlSafe.Clean(block.Html) : null,
                     Options = BlockTypes.HasOptions(block.Type)
-                        ? [.. block.Options.Where(o => !string.IsNullOrWhiteSpace(o.Label)).Take(100).Select(o => new FormOption
-                        {
-                            Value = Slug.Key(string.IsNullOrWhiteSpace(o.Value) ? o.Label : o.Value) is { Length: > 0 } v ? v : "wert",
-                            Label = Limit(o.Label, 200),
-                        }).DistinctBy(o => o.Value)]
+                        ? UniqueOptions(block.Options.Where(o => !string.IsNullOrWhiteSpace(o.Label)).Take(100))
                         : [],
                     QuestionId = block.QuestionId,
                     MapTo = question && block.Type != BlockTypes.Customer && MapTargets.IsKnown(block.MapTo) ? NullIfEmpty(block.MapTo) : null,
@@ -445,6 +471,28 @@ public static class FormEngine
         }
 
         return clean;
+    }
+
+    /// <summary>
+    /// The choices with valid values, each one different: two labels that give the same value ("C#" and "C++") are numbered, never dropped.
+    /// </summary>
+    public static List<FormOption> UniqueOptions(IEnumerable<FormOption> options)
+    {
+        var taken = new HashSet<string>(StringComparer.Ordinal);
+        var list = new List<FormOption>();
+        foreach (var option in options)
+        {
+            var wanted = Slug.Key(string.IsNullOrWhiteSpace(option.Value) ? option.Label : option.Value) is { Length: > 0 } v ? v : "wert";
+            var value = wanted;
+            for (var n = 2; !taken.Add(value); n++)
+            {
+                value = $"{(wanted.Length > 36 ? wanted[..36] : wanted)}_{n}";
+            }
+
+            list.Add(new FormOption { Value = value, Label = Limit(option.Label, 200) });
+        }
+
+        return list;
     }
 
     private static string Limit(string? text, int max)

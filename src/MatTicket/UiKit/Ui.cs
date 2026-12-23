@@ -26,9 +26,10 @@ public static partial class Ui
     /// <summary>An icon from the page's inline sprite. The name must exist in <c>matui-icons.svg</c> or in the app's own sprite.</summary>
     public static IHtmlContent Icon(string name, string? extraClass = null)
     {
+        // A name from the database that is none (an old CRM button) must not take the whole page down.
         if (!NameRegex().IsMatch(name))
         {
-            throw new ArgumentException($"'{name}' is not an icon name.", nameof(name));
+            name = "link";
         }
 
         var cls = string.IsNullOrEmpty(extraClass) ? "mat-icon" : $"mat-icon {extraClass}";
