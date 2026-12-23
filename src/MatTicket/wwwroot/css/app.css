@@ -20,6 +20,7 @@
 .mt-person { display: inline-flex; align-items: center; gap: var(--mat-space-2); }
 .mt-break { overflow-wrap: anywhere; word-break: break-word; }
 .mat-page > * + * { margin-top: var(--mat-space-4); }
+.mat-alert__list .mat-mono { overflow-wrap: anywhere; }
 .mt-codes { list-style: none; padding: 0; margin: var(--mat-space-4) 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: var(--mat-space-2); }
 .mt-codes li { background: var(--mat-surface-3); padding: var(--mat-space-2) var(--mat-space-3); border-radius: var(--mat-radius); text-align: center; letter-spacing: .05em; }
 .mt-steps { padding-left: var(--mat-space-5); margin: 0 0 var(--mat-space-4); display: grid; gap: var(--mat-space-1); }
@@ -153,9 +154,11 @@ a.mt-note__title:hover { color: var(--mat-accent-text); }
 .mt-swatch { display: inline-block; width: .75rem; height: .75rem; border-radius: 50%; background: var(--mt-swatch, var(--mat-border)); vertical-align: middle; }
 
 /* ---- The designer of a form: steps and palette left, the step as visitors see it in the middle, properties right ---- */
-.mt-designer { display: grid; gap: var(--mat-space-3); container-type: inline-size; }
+.mt-designer { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--mat-space-3); container-type: inline-size; }
 .mt-designer__bar { position: sticky; top: calc(var(--mat-topbar-h, 3.5rem) + var(--mat-safe-top, 0px)); z-index: 3; background: var(--mat-bg); padding-block: var(--mat-space-2); }
-.mt-designer__body { display: grid; gap: var(--mat-space-4); align-items: start; }
+/* On a phone the tools take two or three rows: then they scroll away instead of covering half the screen. */
+@container (max-width: 44rem) { .mt-designer__bar { position: static; } .mt-designer__bar, .mt-designer__bar .mat-toolbar__end { flex-wrap: wrap; min-width: 0; } .mt-designer__bar .mat-toolbar__end { flex: 1 1 100%; margin-inline-start: 0; } .mt-designer__bar .mat-toolbar__spacer { display: none; } }
+.mt-designer__body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--mat-space-4); align-items: start; }
 /* The width of the designer counts, not the window: the menu and the padding of the page take their part. */
 @container (min-width: 44rem) { .mt-designer__body { grid-template-columns: 16rem minmax(0, 1fr); } .mt-designer__body > .mt-designer__props { grid-column: 2; } }
 @container (min-width: 70rem) { .mt-designer__body { grid-template-columns: 17rem minmax(0, 1fr) 22rem; } .mt-designer__body > .mt-designer__props { grid-column: auto; } }

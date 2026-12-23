@@ -48,6 +48,13 @@ NODE_PATH=tests/e2e/node_modules node tools/icons.js                       # PNG
   when missing; changes in `AiJournalEntry`, undo newest first. Secrets only in `{data}/secrets/ai` (`AiSecretStore`), never in DB or page; ChatGPT sign-ins are moved, never copied.
 - Entra: options from `SettingStore` (`EntraOptionsSetup`), cache invalidated on save; incomplete config gives harmless placeholder options; challenge errors
   and remote failures end on the login page with a reason. Groups → roles via `EntraGroupRole`; no group → no access.
+- Forms: one `FormSession.Key` gives one ticket (`Ticket.SubmissionKey`, unique); only answers of the steps really walked count (`PortalLogic.Walked`). Keys and
+  option values are fixed once saved; `FormEngine.UniqueOptions` numbers duplicates. The designer sends the stamp of its draft (`FormLogic.DraftStamp`).
+- Mail: `MailQueue.Add(db, kind, ticketId)` writes an `OutgoingMail` row in the same transaction; `MailSender` sends with retries, one mail per recipient.
+  Links use `PublicUrl.ForMail` (setting "Adresse der App", else the address staff last used), never the host of an anonymous request.
+- AI on new tickets: `Ticket.AiWork` holds what is open (survives a restart); the automatic answer goes out once, only to an unanswered ticket, without addresses.
+- Sign-in: attempts are counted in the database before the password is checked (`SignInService.TakeAttemptAsync`); `MATTICKET__Server__TrustedProxies`
+  names proxies with a public address (default: private networks). The last active administrator is never demoted by Entra.
 - Database: tables PascalCase, `Id` bigint, audit columns filled by `MtDbContext`, `UpdateState` soft delete, enums as text, `*Json` properties are jsonb,
   `Token` (uuid) for secrets (ticket status link).
 

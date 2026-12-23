@@ -88,8 +88,9 @@ zum Ausprobieren (Abteilungen, Teams, Kategorien, zwei Formulare unter `/it-supp
 | `docker-compose.local.yml` | – | baut aus dem Ordner | lokal entwickeln, pgAdmin (2741), Postgres (2742) |
 
 Die Compose-Dateien kommen ohne Umgebungsvariablen aus. Volumes: `web-data` (Schlüssel, verschlüsselte KI-Geheimnisse, Konfiguration) und `db-data`.
-Für mehr als das lokale Netz gehört ein Reverse-Proxy mit TLS davor; die öffentliche Adresse für Links in E-Mails steht dann in `/data/config/app.json`
-(`Server.PublicUrl`), ebenso `Server.ForceSecureCookie`.
+Für mehr als das lokale Netz gehört ein Reverse-Proxy mit TLS davor. Die Adresse für Links in E-Mails steht unter Einstellungen → Portal (oder als
+`Server.PublicUrl` in `/data/config/app.json`), `Server.ForceSecureCookie` ebenfalls in der Datei. Einem Proxy im privaten Netz glaubt die App die Adresse
+des Besuchers von selbst; hat er eine öffentliche Adresse, gehört sie in `Server.TrustedProxies` (oder `MATTICKET__Server__TrustedProxies`).
 
 ## Versionen
 
